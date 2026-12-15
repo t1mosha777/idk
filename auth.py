@@ -17,6 +17,7 @@ import db
 import config
 import email_verification
 import security
+from admin_passkey import setup_open
 
 
 auth_bp = Blueprint("auth", __name__)
@@ -50,6 +51,10 @@ def login():
 
 @auth_bp.get("/admin/login")
 def admin_login():
+    if config.ADMIN_PASSKEY_ORIGIN:
+        if g.get("user") and g.user["role"] == "admin":
+            return redirect(url_for("admin.dashboard"))
+        return render_template("admin/passkey.html", setup_open=setup_open())
     return redirect(url_for("auth.login", next="/admin"))
 
 

@@ -44,6 +44,27 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at);
 
+CREATE TABLE IF NOT EXISTS admin_passkeys (
+    user_id         INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    credential_id   TEXT NOT NULL UNIQUE,
+    public_key      TEXT NOT NULL,
+    sign_count      INTEGER NOT NULL,
+    rp_id           TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS admin_passkey_challenges (
+    token_hash      TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,
+    purpose         TEXT NOT NULL CHECK (purpose IN ('setup', 'login')),
+    challenge       TEXT NOT NULL,
+    expires_at      INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS admin_passkey_sessions (
+    token_hash      TEXT PRIMARY KEY REFERENCES sessions(token_hash) ON DELETE CASCADE,
+    credential_id   TEXT NOT NULL REFERENCES admin_passkeys(credential_id) ON DELETE CASCADE,
+    expires_at      INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS events (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     slug            TEXT NOT NULL UNIQUE,

@@ -745,11 +745,93 @@ paths:
         '429':
           $ref: '#/components/responses/TooManyRequests'
 
+  /api/admin/passkey/{purpose}/options:
+    post:
+      tags: [Admin]
+      summary: Получить параметры WebAuthn
+      description: Доступно на настроенном адресе WebAuthn. Требуются анонимная сессия или сессия посетителя, CSRF и заголовок Origin этого адреса.
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - &passkeyPurpose
+          name: purpose
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [setup, login]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code:
+                  type: string
+                  description: Одноразовый код для setup. Для login передаётся пустой объект.
+      responses:
+        '200':
+          description: Параметры создания ключа или подтверждения входа WebAuthn.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/admin/passkey/{purpose}/verify:
+    post:
+      tags: [Admin]
+      summary: Проверить ответ устройства WebAuthn
+      description: Использует одноразовый запрос из той же сессии, в которой получены параметры.
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - *passkeyPurpose
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, rawId, type, response]
+              description: Объект PublicKeyCredential.toJSON().
+      responses:
+        '200':
+          description: Ключ привязан или выдана сессия администратора.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [registered, authenticated]
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
   /api/admin/registrations:
     get:
       tags: [Admin]
       summary: Все заявки (только администратор)
-      description: На публичном слушателе этот маршрут закрыт. В публичном профиле используйте локальный порт 8443.
+      description: Требуется сессия администратора. На Render она выдаётся после проверки WebAuthn.
       parameters:
         - name: status
           in: query
@@ -785,7 +867,7 @@ paths:
         Разрешённые переходы:
         `new → confirmed|rejected`, `confirmed → attended|rejected`,
         `rejected → new`, `cancelled → new`. `attended` — конечный статус.
-        На публичном слушателе маршрут закрыт.
+        На Render требуется сессия администратора, выданная после проверки WebAuthn.
       security:
         - sessionCookie: []
           csrfHeader: []

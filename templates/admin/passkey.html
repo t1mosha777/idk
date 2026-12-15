@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Вход в админ-панель — {{ app_name }}{% endblock %}
+{% block head %}
+<script src="{{ url_for('static', filename='js/admin-passkey.js') }}" defer></script>
+{% endblock %}
+{% block content %}
+<section class="section">
+  <div class="container">
+    <h1>Вход в админ-панель</h1>
+    <div class="form" id="admin-passkey" data-csrf="{{ csrf_token }}">
+      <button class="btn btn-primary" type="button" data-passkey="login">Войти по ключу доступа</button>
+      {% if setup_open %}
+      <form class="form" id="admin-passkey-setup">
+        <label for="admin-setup-code">Одноразовый код настройки</label>
+        <input id="admin-setup-code" type="password" maxlength="64" autocomplete="off" required>
+        <button class="btn btn-outline" type="submit">Добавить ключ доступа</button>
+      </form>
+      {% endif %}
+      <p role="status" id="admin-passkey-status"></p>
+    </div>
+  </div>
+</section>
+{% endblock %}

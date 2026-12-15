@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import os
+import hashlib
+import json
 import re
 import secrets
 import smtplib
@@ -17,6 +19,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from unittest.mock import patch
 from flask import g
+import cbor2
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from webauthn.helpers import bytes_to_base64url
 
 # Важно: настройки должны быть выставлены до импорта config/app.
 os.environ["TESTING"] = "1"
@@ -44,15 +50,16 @@ INVALID_PASSWORD = secrets.token_urlsafe(24)
 
 
 def make_user(email: str, password: str, name: str, role: str = "user") -> int:
-    cursor = db.execute(
+    row = db.query_one(
         """
         INSERT INTO users (email, name, password_hash, role, is_active,
                            failed_logins, locked_until, created_at)
         VALUES (?, ?, ?, ?, 1, 0, 0, ?)
+        RETURNING id
         """,
         (email, name, security.hash_password(password), role, int(time.time())),
     )
-    return int(cursor.lastrowid)
+    return int(row["id"])
 
 
 class SecurityTestCase(unittest.TestCase):
@@ -280,6 +287,8 @@ class SecurityTestCase(unittest.TestCase):
 
     def test_all_admin_routes_reject_guests(self) -> None:
         for rule in app.url_map.iter_rules():
+            if rule.endpoint.startswith("admin_passkey."):
+                continue  # These endpoints establish the admin session and have separate tests.
             path = re.sub(r"<[^>]+>", "1", rule.rule)
             if not path.startswith(("/admin", "/api/admin")):
                 continue
@@ -836,6 +845,107 @@ class SecurityTestCase(unittest.TestCase):
                 [event_id],
             )
             db.execute("DELETE FROM events WHERE id = ?", (event_id,))
+
+    def test_admin_passkey_registration_and_login(self) -> None:
+        origin = "https://localhost"
+        code = secrets.token_hex(32)
+        dormant = self.client.post("/api/admin/passkey/login/options", json={})
+        self.assertEqual(dormant.status_code, 404)
+        with tempfile.TemporaryDirectory() as directory, patch.multiple(
+            config, DATABASE_PATH=os.path.join(directory, "passkeys.db"),
+            DATABASE_URL=os.environ.get("VECTOR_TEST_PASSKEY_DATABASE_URL", ""),
+            ADMIN_EMAIL=ADMIN_EMAIL, ADMIN_PASSKEY_ORIGIN=origin, SECURE_COOKIES=True,
+            PUBLIC_DEPLOYMENT=True, ADMIN_PASSKEY_SETUP_HASH=security.sha256_hex(code),
+            ADMIN_PASSKEY_SETUP_EXPIRES=int(time.time()) + 600,
+        ):
+            with app.app_context():
+                db.init_db()
+                admin_id = make_user(ADMIN_EMAIL, ADMIN_PASSWORD, "Админ", "admin")
+                db.execute("UPDATE users SET is_active = 0 WHERE id = ?", (admin_id,))
+
+            def post(client, route, body, request_origin=origin):
+                csrf = client.get("/api/session", base_url=origin).get_json()["csrf_token"]
+                return client.post(
+                    "/api/admin/passkey/" + route, base_url=origin, json=body,
+                    headers={"Origin": request_origin, "X-CSRF-Token": csrf},
+                )
+
+            private_key = ec.generate_private_key(ec.SECP256R1())
+            public = private_key.public_key().public_numbers()
+            cose_key = cbor2.dumps({
+                1: 2, 3: -7, -1: 1, -2: public.x.to_bytes(32, "big"), -3: public.y.to_bytes(32, "big"),
+            })
+            credential_id = secrets.token_bytes(32)
+            rp_hash = hashlib.sha256(b"localhost").digest()
+            wire_id = bytes_to_base64url(credential_id)
+
+            def client_data(challenge, kind, site=origin):
+                return json.dumps({"type": kind, "challenge": challenge, "origin": site}).encode()
+
+            def assertion(challenge, *, flags=0x05, site=origin):
+                data = client_data(challenge, "webauthn.get", site)
+                authenticator = rp_hash + bytes([flags]) + (1).to_bytes(4, "big")
+                signature = private_key.sign(authenticator + hashlib.sha256(data).digest(), ec.ECDSA(hashes.SHA256()))
+                return {
+                    "id": wire_id, "rawId": wire_id, "type": "public-key",
+                    "response": {
+                        "clientDataJSON": bytes_to_base64url(data),
+                        "authenticatorData": bytes_to_base64url(authenticator),
+                        "signature": bytes_to_base64url(signature),
+                        "userHandle": bytes_to_base64url(admin_id.to_bytes(8, "big")),
+                    },
+                }
+
+            client = app.test_client()
+            other = app.test_client()
+            self.assertEqual(client.get("/api/admin/registrations", base_url=origin).status_code, 401)
+            self.assertEqual(client.get("/admin", base_url=origin).location, "/admin/login")
+            self.assertEqual(post(client, "setup/options", {"code": secrets.token_hex(32)}).status_code, 403)
+            self.assertEqual(post(client, "setup/options", {"code": code}, "https://unrelated.test").status_code, 403)
+            with patch.object(config, "ADMIN_PASSKEY_SETUP_EXPIRES", 1):
+                self.assertEqual(post(client, "setup/options", {"code": code}).status_code, 403)
+            self.assertEqual(client.post(
+                "/api/admin/passkey/setup/options", base_url=origin, json={"code": code},
+                headers={"Origin": origin},
+            ).status_code, 403)
+
+            registration = post(client, "setup/options", {"code": code}).get_json()
+            auth_data = rp_hash + b"\x45" + bytes(20) + len(credential_id).to_bytes(2, "big") + credential_id + cose_key
+            registration_response = {
+                "id": wire_id, "rawId": wire_id, "type": "public-key",
+                "response": {
+                    "clientDataJSON": bytes_to_base64url(client_data(registration["challenge"], "webauthn.create")),
+                    "attestationObject": bytes_to_base64url(cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": auth_data})),
+                },
+            }
+            self.assertEqual(post(other, "setup/verify", registration_response).status_code, 400)
+            self.assertEqual(post(client, "setup/verify", registration_response).status_code, 200)
+            self.assertEqual(post(client, "setup/options", {"code": code}).status_code, 403)
+            self.assertEqual(client.get("/api/admin/registrations", base_url=origin).status_code, 401)
+            with app.test_request_context("/login", base_url=origin):
+                self.assertFalse(security.authenticate(ADMIN_EMAIL, ADMIN_PASSWORD, "test"))
+
+            for kwargs in ({"flags": 0x01}, {"site": "https://unrelated.test"}):
+                challenge = post(client, "login/options", {}).get_json()["challenge"]
+                self.assertEqual(post(client, "login/verify", assertion(challenge, **kwargs)).status_code, 400)
+                self.assertEqual(post(client, "login/verify", assertion(challenge)).status_code, 400)
+
+            challenge = post(client, "login/options", {}).get_json()["challenge"]
+            invalid = assertion(challenge)
+            invalid["response"]["signature"] = bytes_to_base64url(secrets.token_bytes(64))
+            self.assertEqual(post(client, "login/verify", invalid).status_code, 400)
+
+            challenge = post(client, "login/options", {}).get_json()["challenge"]
+            token_before = client.get_cookie(config.SESSION_COOKIE).value
+            response = post(client, "login/verify", assertion(challenge))
+            self.assertEqual(response.status_code, 200)
+            self.assertNotEqual(client.get_cookie(config.SESSION_COOKIE).value, token_before)
+            self.assertEqual(client.get("/admin", base_url=origin).status_code, 200)
+            self.assertEqual(client.get("/api/admin/registrations", base_url=origin).status_code, 200)
+            self.assertEqual(post(client, "login/verify", assertion(challenge)).status_code, 400)
+            with app.app_context():
+                db.execute("UPDATE admin_passkey_sessions SET expires_at = 0")
+            self.assertEqual(client.get("/api/admin/registrations", base_url=origin).status_code, 401)
 
 
 if __name__ == "__main__":

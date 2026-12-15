@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -115,6 +116,23 @@ PUBLIC_DEPLOYMENT = env_bool("PUBLIC_DEPLOYMENT", False)
 ADMIN_PROXY_TOKEN = os.environ.get("VECTOR_ADMIN_PROXY_TOKEN", "")
 if ADMIN_PROXY_TOKEN and not re.fullmatch(r"[a-f0-9]{64}", ADMIN_PROXY_TOKEN):
     raise RuntimeError("VECTOR_ADMIN_PROXY_TOKEN must contain 64 lowercase hexadecimal characters")
+ADMIN_PASSKEY_ORIGIN = os.environ.get("ADMIN_PASSKEY_ORIGIN", "")
+ADMIN_PASSKEY_SETUP_HASH = os.environ.get("ADMIN_PASSKEY_SETUP_HASH", "")
+ADMIN_PASSKEY_SETUP_EXPIRES = env_int("ADMIN_PASSKEY_SETUP_EXPIRES", 0)
+if ADMIN_PASSKEY_ORIGIN:
+    origin = urlsplit(ADMIN_PASSKEY_ORIGIN)
+    if (
+        not origin.hostname or origin.hostname not in TRUSTED_HOSTS
+        or origin.username is not None or origin.path or origin.query or origin.fragment
+        or ADMIN_PASSKEY_ORIGIN != f"{origin.scheme}://{origin.netloc}"
+        or (
+            (origin.scheme != "https" or not SECURE_COOKIES)
+            and not (not PUBLIC_DEPLOYMENT and origin.scheme == "http" and origin.hostname == "localhost")
+        )
+    ):
+        raise RuntimeError("ADMIN_PASSKEY_ORIGIN must be the exact trusted origin with secure cookies")
+if ADMIN_PASSKEY_SETUP_HASH and not re.fullmatch(r"[a-f0-9]{64}", ADMIN_PASSKEY_SETUP_HASH):
+    raise RuntimeError("ADMIN_PASSKEY_SETUP_HASH must be a SHA-256 digest")
 DEMO_EMAILS = ("anna@example.com", "maksim@example.com")
 PENDING_RESERVATION_TTL = 3600 if PUBLIC_DEPLOYMENT else 0
 

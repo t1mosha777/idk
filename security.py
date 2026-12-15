@@ -135,6 +135,8 @@ def login_rate_limited(ip: str, email: str) -> bool:
 
 
 def admin_channel() -> bool:
+    if config.ADMIN_PASSKEY_ORIGIN:
+        return request.host_url.rstrip("/") == config.ADMIN_PASSKEY_ORIGIN
     return not config.PUBLIC_DEPLOYMENT or (
         bool(config.ADMIN_PROXY_TOKEN) and request.is_secure and request.host == "localhost:8443"
         and hmac.compare_digest(
@@ -144,11 +146,14 @@ def admin_channel() -> bool:
     )
 
 
-def account_available(row) -> bool:
-    return bool(row and row["is_active"]) and (
-        not config.PUBLIC_DEPLOYMENT
-        or (row["email"].lower() not in config.DEMO_EMAILS
-            and (row["role"] != "admin" or admin_channel()))
+def account_available(row, *, passkey_verified: bool = False) -> bool:
+    if not row or not row["is_active"]:
+        return False
+    if row["role"] == "admin" and config.ADMIN_PASSKEY_ORIGIN:
+        return passkey_verified and admin_channel()
+    return not config.PUBLIC_DEPLOYMENT or (
+        row["email"].lower() not in config.DEMO_EMAILS
+        and (row["role"] != "admin" or admin_channel())
     )
 
 
@@ -207,7 +212,10 @@ def _session_payload(row) -> tuple[dict | None, dict | None]:
         "created_at": row["created_at"],
     }
     user_data = None
-    if row["user_id"] and row["uid"] is not None and account_available(row):
+    if (
+        row["user_id"] and row["uid"] is not None
+        and account_available(row, passkey_verified=bool(row["passkey_verified"]))
+    ):
         user_data = {
             "id": row["uid"],
             "email": row["email"],
@@ -226,12 +234,15 @@ def ensure_session() -> None:
             """
             SELECT s.token_hash, s.csrf_token, s.user_id, s.created_at,
                    s.last_seen, s.expires_at,
-                   u.id AS uid, u.email, u.name, u.role, u.is_active
+                   u.id AS uid, u.email, u.name, u.role, u.is_active,
+                   CASE WHEN p.token_hash IS NOT NULL AND k.user_id = u.id THEN 1 ELSE 0 END AS passkey_verified
               FROM sessions s
               LEFT JOIN users u ON u.id = s.user_id
+              LEFT JOIN admin_passkey_sessions p ON p.token_hash = s.token_hash AND p.expires_at > ?
+              LEFT JOIN admin_passkeys k ON k.credential_id = p.credential_id
              WHERE s.token_hash = ? AND s.expires_at > ?
             """,
-            (sha256_hex(token), now),
+            (now, sha256_hex(token), now),
         )
         if row is not None:
             created = row["created_at"]
@@ -911,6 +922,8 @@ def admin_denial():
     if not user:
         if request.path.startswith("/api/"):
             return jsonify({"error": {"code": "auth_required", "message": "Требуется вход"}}), 401
+        if config.ADMIN_PASSKEY_ORIGIN:
+            return redirect(url_for("auth.admin_login"))
         target = request.full_path.rstrip("?")
         return redirect(url_for("auth.login", next=safe_next(target)))
     if user.get("role") != "admin":

@@ -19,6 +19,7 @@ import security
 import services
 from api import api_bp
 from admin import admin_bp
+from admin_passkey import passkey_bp, PASSKEY_ENTRY_POINTS
 from auth import auth_bp
 from public import public_bp
 
@@ -83,6 +84,7 @@ def create_app() -> Flask:
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(api_bp)
+    app.register_blueprint(passkey_bp)
 
     register_hooks(app)
     register_context(app)
@@ -125,6 +127,9 @@ def register_hooks(app: Flask) -> None:
             path == "/admin" or path.startswith("/admin/")
             or path == "/api/admin" or path.startswith("/api/admin/")
         )
+        passkey_entry = request.endpoint in PASSKEY_ENTRY_POINTS
+        if passkey_entry and not config.ADMIN_PASSKEY_ORIGIN:
+            abort(404)
         if admin_path and not security.admin_channel():
             abort(404)
 
@@ -173,7 +178,7 @@ def register_hooks(app: Flask) -> None:
             return None
         security.ensure_session()
 
-        if admin_path and request.endpoint != "auth.admin_login":
+        if admin_path and not passkey_entry and request.endpoint != "auth.admin_login":
             denied = security.admin_denial()
             if denied is not None:
                 return denied
