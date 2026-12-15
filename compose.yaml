@@ -1,0 +1,79 @@
+name: vector
+
+services:
+  proxy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    user: "10002:10002"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "80"
+    mem_limit: 256m
+    pids_limit: 64
+    ports:
+      - "127.0.0.1:80:80"
+      - "127.0.0.1:443:443"
+    environment:
+      VECTOR_DOMAIN: "${VECTOR_DOMAIN:-localhost}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - proxy_tls:/data/caddy
+    networks: [edge, backend]
+    depends_on:
+      app:
+        condition: service_healthy
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  app:
+    build: .
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 384m
+    pids_limit: 64
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    environment:
+      DATA_DIR: /var/lib/vector
+      TRUSTED_HOSTS: "${VECTOR_DOMAIN:-localhost},localhost"
+      TRUST_PROXY: "1"
+      FORCE_HTTPS: "1"
+      BAN_ENFORCE_LOOPBACK: "1"
+    volumes:
+      - app_data:/var/lib/vector
+    networks: [backend]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import http.client;
+          conn = http.client.HTTPConnection('localhost', 8000, timeout=3);
+          conn.request('GET', '/api/health', headers={'X-Forwarded-Proto': 'https'});
+          raise SystemExit(0 if conn.getresponse().status == 200 else 1)
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    logging: *logging
+
+networks:
+  edge: {}
+  backend:
+    driver: bridge
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+
+volumes:
+  app_data: {}
+  proxy_tls: {}

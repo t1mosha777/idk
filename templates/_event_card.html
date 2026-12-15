@@ -1,0 +1,23 @@
+<li class="event-row">
+  <div class="event-row-main">
+    <div class="event-meta">
+      <time datetime="{{ event.starts_at|iso }}">{{ event.starts_at|dt }}</time>
+      <span aria-hidden="true">·</span>
+      <span>{{ event.venue }}</span>
+      <span aria-hidden="true">·</span>
+      <span>{{ event.category }}</span>
+    </div>
+    <h3 class="event-title">
+      <a href="{{ url_for('public.event_detail', slug=event.slug) }}">{{ event.title }}</a>
+    </h3>
+    <p class="event-summary">{{ event.summary }}</p>
+  </div>
+  <div class="event-row-side">
+    {% if event.available > 0 %}
+      <span class="seats seats--ok">{{ event.available }} {{ event.available|plural('место', 'места', 'мест') }}</span>
+    {% else %}
+      <span class="seats seats--full">Мест нет</span>
+    {% endif %}
+    <a class="btn btn-outline btn-sm" href="{{ url_for('public.event_detail', slug=event.slug) }}">Подробнее</a>
+  </div>
+</li>

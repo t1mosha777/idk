@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Ошибка запроса — {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="section auth-section">
+  <div class="container narrow">
+    <div class="panel panel--center">
+      <span class="error-code">400</span>
+      <h1>Запрос отклонён</h1>
+      <p class="lead">Сервер не смог обработать запрос. Проверьте данные и попробуйте снова.</p>
+      <a class="btn btn-primary" href="{{ url_for('public.index') }}">На главную</a>
+    </div>
+  </div>
+</section>
+{% endblock %}

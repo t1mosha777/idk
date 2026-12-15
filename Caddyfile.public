@@ -1,0 +1,60 @@
+{
+	admin off
+	persist_config off
+	skip_install_trust
+
+	servers {
+		protocols h1 h2
+		strict_sni_host on
+		max_header_size 16KiB
+		timeouts {
+			read_header 5s
+			read_body 10s
+			write 30s
+			idle 30s
+		}
+	}
+}
+
+(limits) {
+	header -Server
+	request_body {
+		max_size 64KiB
+	}
+}
+
+{$VECTOR_DOMAIN} {
+	import limits
+	@private path /admin /admin/* /api/admin /api/admin/*
+	respond @private 404
+	reverse_proxy app:8000 {
+		header_up -X-Vector-Admin-Verified
+		header_down -Server
+		transport http {
+			max_conns_per_host 32
+			dial_timeout 3s
+			response_header_timeout 15s
+		}
+	}
+}
+
+https://localhost:8443 {
+	import limits
+	tls internal {
+		client_auth {
+			mode require_and_verify
+			trust_pool file {
+				pem_file /etc/caddy/admin-ca.crt
+			}
+		}
+	}
+	reverse_proxy app:8000 {
+		header_up X-Vector-Admin-Verified 1
+		header_down -Server
+		transport http {
+			max_conns_per_host 16
+			dial_timeout 3s
+			response_header_timeout 15s
+		}
+	}
+}

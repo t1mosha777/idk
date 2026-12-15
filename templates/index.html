@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}{{ app_name }} — афиша городских событий{% endblock %}
+
+{% block content %}
+<section class="hero">
+  <div class="container">
+    <h1>Городские события<br>и бронирование мест</h1>
+    <p class="lead">
+      Выберите событие, оставьте заявку — администратор подтвердит бронь,
+      а статус появится в личном кабинете.
+    </p>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="{{ url_for('public.events') }}">Смотреть афишу</a>
+      {% if current_user %}
+        <a class="btn btn-outline" href="{{ url_for('public.cabinet') }}">Мои заявки</a>
+      {% else %}
+        <a class="btn btn-outline" href="{{ url_for('auth.login') }}">Войти или зарегистрироваться</a>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container">
+    <div class="section-head">
+      <h2>Ближайшие события</h2>
+      <a class="link-arrow" href="{{ url_for('public.events') }}">Вся афиша →</a>
+    </div>
+
+    {% if events %}
+      <ul class="event-list">
+        {% for event in events %}
+          {% include "_event_card.html" %}
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="muted">Пока нет опубликованных событий.</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

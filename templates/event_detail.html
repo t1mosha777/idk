@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}{{ event.title }} — {{ app_name }}{% endblock %}
+{% block description %}{{ event.summary }}{% endblock %}
+
+{% block content %}
+<section class="page-head">
+  <div class="container">
+    <p class="breadcrumbs"><a href="{{ url_for('public.events') }}">Афиша</a> / {{ event.title }}</p>
+    <h1>{{ event.title }}</h1>
+    <p class="lead">{{ event.summary }}</p>
+  </div>
+</section>
+
+<section class="section section--tight">
+  <div class="container detail-layout">
+    <div class="detail-main">
+      <dl class="detail-list">
+        <div><dt>Когда</dt><dd>{{ event.starts_at|dt }}</dd></div>
+        <div><dt>Площадка</dt><dd>{{ event.venue }}{% if event.address %}, {{ event.address }}{% endif %}</dd></div>
+        <div><dt>Стоимость</dt><dd>{% if event.price %}от {{ event.price }} ₽{% else %}бесплатно{% endif %}</dd></div>
+        <div><dt>Места</dt><dd>свободно {{ event.available }} из {{ event.capacity }}</dd></div>
+      </dl>
+
+      <div class="prose">
+        {% for paragraph in event.description.split('\n') %}
+          {% if paragraph.strip() %}<p>{{ paragraph }}</p>{% endif %}
+        {% endfor %}
+      </div>
+    </div>
+
+    <aside class="panel panel--form">
+      {% if not current_user %}
+        <h2 class="panel-title">Заявка на событие</h2>
+        <p class="muted">Войдите, чтобы забронировать место.</p>
+        <a class="btn btn-primary btn-block" href="{{ url_for('auth.login', next=request.path) }}">Войти</a>
+      {% elif current_registration %}
+        <h2 class="panel-title">Ваша заявка</h2>
+        <p class="muted">Вы уже оставили заявку на это событие.</p>
+        <p>
+          <span class="badge badge--{{ current_registration.status }}">{{ status_labels[current_registration.status] }}</span>
+          <span class="muted">· {{ current_registration.seats }} {{ current_registration.seats|plural('место', 'места', 'мест') }}</span>
+        </p>
+        <a class="btn btn-outline btn-block" href="{{ url_for('public.cabinet') }}">Открыть кабинет</a>
+      {% elif event.available <= 0 %}
+        <h2 class="panel-title">Мест нет</h2>
+        <p class="muted">Все места уже распределены.</p>
+        <a class="btn btn-outline btn-block" href="{{ url_for('public.events') }}">Другие события</a>
+      {% else %}
+        <h2 class="panel-title">Оставить заявку</h2>
+        {% if error %}<div class="alert alert--error" role="alert">{{ error }}</div>{% endif %}
+        <form method="post" action="{{ url_for('public.book', slug=event.slug) }}" class="form js-pow-form" data-pow="booking">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="form_token" value="{{ form_token }}">
+          <input type="hidden" name="pow_token" value="">
+          {% include "_honeypot.html" %}
+
+          <div class="field">
+            <label for="visitor_name">Имя</label>
+            <input type="text" id="visitor_name" name="visitor_name" value="{{ current_user.name }}" maxlength="80" required autocomplete="name">
+          </div>
+          <div class="field">
+            <label for="phone">Телефон</label>
+            <input type="tel" id="phone" name="phone" placeholder="+7 900 000-00-00" maxlength="30" required autocomplete="tel">
+          </div>
+          <div class="field">
+            <label for="seats">Сколько мест</label>
+            <select id="seats" name="seats">
+              {% set max_seats = 6 if event.available > 6 else event.available %}
+              {% for number in range(1, max_seats + 1) %}
+                <option value="{{ number }}">{{ number }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field">
+            <label for="comment">Комментарий <span class="muted">(необязательно)</span></label>
+            <textarea id="comment" name="comment" rows="3" maxlength="500"></textarea>
+          </div>
+
+          <p class="pow-status" data-pow-status>При отправке выполнится быстрая проверка браузера.</p>
+          <button class="btn btn-primary btn-block" type="submit">Отправить заявку</button>
+          <noscript><p class="alert alert--warning">Для отправки формы нужен JavaScript.</p></noscript>
+        </form>
+      {% endif %}
+    </aside>
+  </div>
+</section>
+{% endblock %}

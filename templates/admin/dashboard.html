@@ -1,0 +1,204 @@
+{% extends "admin/base_admin.html" %}
+{% block title %}Заявки — админ-панель {{ app_name }}{% endblock %}
+
+{% block admin %}
+<div class="stat-grid">
+  <div class="stat-card">
+    <span class="stat-label">Новые</span>
+    <strong class="stat-value">{{ stats.by_status.new }}</strong>
+  </div>
+  <div class="stat-card">
+    <span class="stat-label">Подтверждены</span>
+    <strong class="stat-value">{{ stats.by_status.confirmed }}</strong>
+  </div>
+  <div class="stat-card">
+    <span class="stat-label">Всего заявок</span>
+    <strong class="stat-value">{{ stats.total_registrations }}</strong>
+  </div>
+  <div class="stat-card {% if stats.security_events_24h %}stat-card--warn{% endif %}">
+    <span class="stat-label">События ИБ за 24 ч</span>
+    <strong class="stat-value">{{ stats.security_events_24h }}</strong>
+  </div>
+  <div class="stat-card {% if stats.active_bans %}stat-card--danger{% endif %}">
+    <span class="stat-label">Активные баны</span>
+    <strong class="stat-value">{{ stats.active_bans }}</strong>
+  </div>
+</div>
+
+<div class="tabs" aria-label="Фильтр по статусу">
+  <a class="tab {% if not active_status %}is-active{% endif %}" href="{{ url_for('admin.dashboard') }}">Все</a>
+  {% for key, label in statuses.items() %}
+    <a class="tab {% if active_status == key %}is-active{% endif %}"
+       href="{{ url_for('admin.dashboard', status=key) }}">{{ label }}</a>
+  {% endfor %}
+</div>
+
+{% if registrations %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>№</th>
+          <th>Посетитель</th>
+          <th>Событие</th>
+          <th>Мест</th>
+          <th>Статус</th>
+          <th>Действия</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in registrations %}
+          <tr>
+            <td>
+              <strong>#{{ item.id }}</strong>
+              <div class="muted small">{{ item.created_at|dt }}</div>
+            </td>
+            <td>
+              <strong><bdi>{{ item.visitor_name }}</bdi></strong>
+              {% if item.visitor_name | unusual_text %}<p role="note">В имени есть невидимые форматирующие символы.</p>{% endif %}
+              <div class="muted small">{{ item.email }}</div>
+              <div class="muted small">{{ item.phone }}</div>
+            </td>
+            <td>
+              <a href="{{ url_for('public.event_detail', slug=item.event_slug) }}">{{ item.event_title }}</a>
+              <div class="muted small">{{ item.starts_at|dt }}</div>
+            </td>
+            <td>{{ item.seats }}</td>
+            <td><span class="badge badge--{{ item.status }}">{{ statuses[item.status] }}</span></td>
+            <td>
+              <form method="post" action="{{ url_for('admin.update_status', registration_id=item.id) }}" class="status-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="back" value="{{ url_for('admin.dashboard', status=active_status) if active_status else url_for('admin.dashboard') }}">
+                <div class="status-form-row">
+                  <select name="status" aria-label="Новый статус заявки #{{ item.id }}">
+                    <option value="{{ item.status }}">{{ statuses[item.status] }} (текущий)</option>
+                    {% for next_status in transitions.get(item.status, []) %}
+                      <option value="{{ next_status }}">{{ statuses[next_status] }}</option>
+                    {% endfor %}
+                  </select>
+                  <button class="btn btn-primary btn-sm" type="submit">Сохранить</button>
+                </div>
+                <input type="text" name="admin_note" value="{{ item.admin_note }}" maxlength="1000"
+                       placeholder="Комментарий для посетителя" aria-label="Комментарий к заявке #{{ item.id }}">
+              </form>
+              {% if item.comment %}<p class="request-comment">«<bdi>{{ item.comment }}</bdi>»</p>{% endif %}
+              {% if item.comment | unusual_text %}<p role="note">В комментарии есть невидимые форматирующие символы.</p>{% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% else %}
+  <div class="empty-state">
+    <p>Заявок не найдено. Измените фильтр или дождитесь новых заявок.</p>
+  </div>
+{% endif %}
+
+<div class="panel" id="security">
+  <h2 class="panel-title">Безопасность</h2>
+
+  <div class="security-grid">
+    <div>
+      <h3>Активные блокировки IP</h3>
+      {% if bans %}
+        <ul class="feed">
+          {% for ban in bans if ban.is_active %}
+            <li class="feed-item feed-item--critical">
+              <span class="mono">{{ ban.ip }}</span>
+              <span class="muted small">score {{ ban.score }} · до {{ ban.banned_until|dt }}</span>
+              <form method="post" action="{{ url_for('admin.unban') }}" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="ip" value="{{ ban.ip }}">
+                <button class="btn btn-ghost btn-sm" type="submit">Разблокировать</button>
+              </form>
+            </li>
+          {% else %}
+            <li class="muted">Активных банов нет.</li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="muted">Активных банов нет.</p>
+      {% endif %}
+    </div>
+
+    <div>
+      <h3>Заблокированные аккаунты</h3>
+      {% if locked_users %}
+        <ul class="feed">
+          {% for user in locked_users %}
+            <li class="feed-item feed-item--warning">
+              <span>{{ user.email }}</span>
+              <span class="muted small">до {{ user.locked_until|dt }}</span>
+              <form method="post" action="{{ url_for('admin.unlock', user_id=user.id) }}" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button class="btn btn-ghost btn-sm" type="submit">Разблокировать</button>
+              </form>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="muted">Заблокированных аккаунтов нет.</p>
+      {% endif %}
+    </div>
+  </div>
+
+  <h3>Последние события безопасности</h3>
+  {% if security_feed %}
+    <div class="table-wrap">
+      <table class="data-table data-table--compact">
+        <thead><tr><th>Время</th><th>Тип</th><th>IP</th><th>Детали</th></tr></thead>
+        <tbody>
+          {% for event in security_feed %}
+            <tr>
+              <td class="nowrap">{{ event.ts|dt }}</td>
+              <td><span class="badge badge--{{ event.severity }}">{{ event.kind }}</span></td>
+              <td class="mono">{{ event.ip }}</td>
+              <td>{{ event.details }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="muted">Подозрительной активности пока нет.</p>
+  {% endif %}
+
+  <h3>Последние попытки входа</h3>
+  {% if login_attempts %}
+    <div class="table-wrap">
+      <table class="data-table data-table--compact">
+        <thead><tr><th>Время</th><th>E-mail</th><th>IP</th><th>Результат</th><th>Причина</th></tr></thead>
+        <tbody>
+          {% for attempt in login_attempts %}
+            <tr>
+              <td class="nowrap">{{ attempt.ts|dt }}</td>
+              <td>{{ attempt.email }}</td>
+              <td class="mono">{{ attempt.ip }}</td>
+              <td>{{ 'успех' if attempt.success else 'отказ' }}</td>
+              <td>{{ attempt.reason }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="muted">Попыток входа пока нет.</p>
+  {% endif %}
+
+  <h3>Аудит действий администраторов</h3>
+  {% if audit_entries %}
+    <ul class="feed">
+      {% for entry in audit_entries %}
+        <li class="feed-item">
+          <span class="muted small">{{ entry.ts|dt }}</span>
+          <span>{{ entry.action }}</span>
+          <span class="muted small">{{ entry.actor_email }} → {{ entry.target }}</span>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="muted">Записей пока нет.</p>
+  {% endif %}
+</div>
+{% endblock %}

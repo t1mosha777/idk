@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Доступ временно ограничен — {{ app_name }}{% endblock %}
+{% block robots %}<meta name="robots" content="noindex">{% endblock %}
+
+{% block content %}
+<section class="section auth-section">
+  <div class="container narrow">
+    <div class="panel panel--center">
+      <span class="error-code">403</span>
+      <h1>Доступ временно ограничен</h1>
+      <p class="lead">
+        С этого адреса зафиксирована подозрительная активность. Доступ восстановится
+        автоматически{% if retry_after %} примерно через {{ (retry_after // 60) + 1 }} мин.{% endif %}
+      </p>
+      <p class="muted small">Если вы уверены, что это ошибка, свяжитесь с администратором проекта.</p>
+      <a class="btn btn-outline" href="{{ url_for('public.index') }}">Попробовать снова</a>
+    </div>
+  </div>
+</section>
+{% endblock %}

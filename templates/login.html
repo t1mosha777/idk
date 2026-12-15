@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}Вход и регистрация — {{ app_name }}{% endblock %}
+{% block body_class %}auth-page{% endblock %}
+
+{% block content %}
+<section class="section">
+  <div class="container">
+    <div class="auth-grid">
+      <div class="panel">
+        <h1 class="panel-title">Вход</h1>
+        <p class="muted">Войдите, чтобы бронировать места и следить за статусом заявок.</p>
+        {% if login_error %}<div class="alert alert--error" role="alert">{{ login_error }}</div>{% endif %}
+
+        <form method="post" action="{{ url_for('auth.login') }}" class="form js-pow-form" data-pow="login">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="form_token" value="{{ form_token }}">
+          <input type="hidden" name="pow_token" value="">
+          <input type="hidden" name="next" value="{{ next_token }}">
+          {% include "_honeypot.html" %}
+
+          <div class="field">
+            <label for="login-email">E-mail</label>
+            <input type="email" id="login-email" name="email" maxlength="254"
+                   required autocomplete="email" inputmode="email">
+          </div>
+          <div class="field">
+            <label for="login-password">Пароль</label>
+            <input type="password" id="login-password" name="password" maxlength="128"
+                   required autocomplete="current-password">
+          </div>
+
+          <p class="pow-status" data-pow-status>При отправке выполнится быстрая проверка браузера.</p>
+          <button class="btn btn-primary btn-block" type="submit">Войти</button>
+          <noscript><p class="alert alert--warning">Для входа нужен JavaScript.</p></noscript>
+        </form>
+      </div>
+
+      <div class="panel">
+        <h2 class="panel-title">Регистрация</h2>
+        <p class="muted">Один аккаунт — вся афиша и история заявок.</p>
+        {% if register_error %}<div class="alert alert--error" role="alert">{{ register_error }}</div>{% endif %}
+
+        <form method="post" action="{{ url_for('auth.register_post') }}" class="form js-pow-form" data-pow="register">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="form_token" value="{{ form_token }}">
+          <input type="hidden" name="pow_token" value="">
+          {% include "_honeypot.html" %}
+
+          <div class="field">
+            <label for="register-name">Имя</label>
+            <input type="text" id="register-name" name="name" maxlength="80" required autocomplete="name">
+          </div>
+          <div class="field">
+            <label for="register-email">E-mail</label>
+            <input type="email" id="register-email" name="email" maxlength="254" required autocomplete="email" inputmode="email">
+          </div>
+          <div class="field">
+            <label for="register-password">Пароль</label>
+            <input type="password" id="register-password" name="password" minlength="10" maxlength="128" required autocomplete="new-password">
+            <span class="hint">Минимум 10 символов, хотя бы одна буква и одна цифра.</span>
+          </div>
+          <div class="field">
+            <label for="register-password2">Повторите пароль</label>
+            <input type="password" id="register-password2" name="password2" minlength="10" maxlength="128" required autocomplete="new-password">
+          </div>
+
+          <p class="pow-status" data-pow-status>При отправке выполнится быстрая проверка браузера.</p>
+          <button class="btn btn-primary btn-block" type="submit">Создать аккаунт</button>
+          <noscript><p class="alert alert--warning">Для регистрации нужен JavaScript.</p></noscript>
+        </form>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}

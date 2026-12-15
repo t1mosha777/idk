@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Доступ запрещён — {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="section auth-section">
+  <div class="container narrow">
+    <div class="panel panel--center">
+      <span class="error-code">403</span>
+      <h1>Доступ запрещён</h1>
+      <p class="lead">У вас нет прав на эту страницу, либо запрос не прошёл проверку безопасности.</p>
+      <a class="btn btn-primary" href="{{ url_for('public.index') }}">На главную</a>
+    </div>
+  </div>
+</section>
+{% endblock %}

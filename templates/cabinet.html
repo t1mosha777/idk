@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Личный кабинет — {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="page-head">
+  <div class="container">
+    <h1>Личный кабинет</h1>
+    <p class="lead">{{ current_user.name }} · {{ current_user.email }}</p>
+  </div>
+</section>
+
+<section class="section section--tight">
+  <div class="container">
+    <div class="section-head">
+      <h2>Мои заявки</h2>
+      <div class="section-actions">
+        <a class="btn btn-outline btn-sm" href="{{ url_for('public.events') }}">Найти событие</a>
+        {% if current_user.role == 'admin' %}
+          <a class="btn btn-outline btn-sm" href="{{ url_for('admin.dashboard') }}">Админ-панель</a>
+        {% endif %}
+      </div>
+    </div>
+
+    {% if registrations %}
+      <ul class="request-list">
+        {% for item in registrations %}
+          <li class="request-card">
+            <div class="request-top">
+              <span class="badge badge--{{ item.status }}">{{ status_labels[item.status] }}</span>
+              <span class="muted small">Заявка №{{ item.id }} · {{ item.created_at|dt }}</span>
+            </div>
+            <h3><a href="{{ url_for('public.event_detail', slug=item.event_slug) }}">{{ item.event_title }}</a></h3>
+            <p class="muted small">
+              {{ item.starts_at|dt }} · {{ item.venue }} · {{ item.seats }} {{ item.seats|plural('место', 'места', 'мест') }}
+            </p>
+            {% if item.admin_note %}
+              <p class="note"><strong>Комментарий администратора:</strong> {{ item.admin_note }}</p>
+            {% endif %}
+            {% if item.status in ('new', 'confirmed') %}
+              <form method="post" action="{{ url_for('public.cancel', registration_id=item.id) }}"
+                    data-confirm="Отменить заявку на это событие?">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button class="btn btn-ghost btn-sm" type="submit">Отменить заявку</button>
+              </form>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <div class="empty-state">
+        <p>Заявок пока нет. Выберите событие в афише — заявка появится здесь сразу после отправки.</p>
+        <a class="btn btn-primary" href="{{ url_for('public.events') }}">Перейти в афишу</a>
+      </div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

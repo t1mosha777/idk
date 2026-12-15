@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Страница не найдена — {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="section auth-section">
+  <div class="container narrow">
+    <div class="panel panel--center">
+      <span class="error-code">404</span>
+      <h1>Страница не найдена</h1>
+      <p class="lead">Возможно, событие уже прошло или ссылка устарела.</p>
+      <div class="hero-actions hero-actions--center">
+        <a class="btn btn-primary" href="{{ url_for('public.index') }}">На главную</a>
+        <a class="btn btn-outline" href="{{ url_for('public.events') }}">В афишу</a>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}

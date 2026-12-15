@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ app_name }} — афиша и бронирование{% endblock %}</title>
+  <meta name="description" content="{% block description %}Городская афиша: выберите событие и оставьте заявку.{% endblock %}">
+  <meta name="theme-color" content="#101418">
+  <link rel="icon" href="{{ url_for('static', filename='img/favicon.svg') }}" type="image/svg+xml">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='3') }}">
+  <script src="{{ url_for('static', filename='js/app.js', v='4') }}" defer></script>
+  {% block head %}{% endblock %}
+</head>
+<body class="{% block body_class %}{% endblock %}">
+  <a class="skip-link" href="#main">Перейти к содержимому</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="{{ url_for('public.index') }}">ВЕКТОР</a>
+
+      <nav class="main-nav" aria-label="Основная навигация">
+        <a class="nav-link {% if request_path == '/' %}is-active{% endif %}" href="{{ url_for('public.index') }}">Главная</a>
+        <a class="nav-link {% if request_path.startswith('/events') %}is-active{% endif %}" href="{{ url_for('public.events') }}">Афиша</a>
+        {% if current_user and current_user.role == 'admin' %}
+          <a class="nav-link {% if request_path.startswith('/admin') %}is-active{% endif %}" href="{{ url_for('admin.dashboard') }}">Админ-панель</a>
+        {% endif %}
+      </nav>
+
+      <div class="header-actions">
+        {% if current_user %}
+          <a class="btn btn-ghost btn-sm" href="{{ url_for('public.cabinet') }}">Кабинет</a>
+          <form method="post" action="{{ url_for('auth.logout') }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="btn btn-outline btn-sm" type="submit">Выйти</button>
+          </form>
+        {% else %}
+          <a class="btn btn-primary btn-sm" href="{{ url_for('auth.login') }}">Войти</a>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="site-main">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        <div class="container flash-stack" role="status" aria-live="polite">
+          {% for category, message in messages %}
+            <div class="flash flash--{{ category }}">{{ message }}</div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    {% endwith %}
+
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>© {{ current_year }} «Вектор». Учебный проект.</span>
+      <nav class="footer-nav" aria-label="Навигация в подвале">
+        <a href="{{ url_for('public.events') }}">Афиша</a>
+        <a href="{{ url_for('auth.login') }}">Вход</a>
+      </nav>
+    </div>
+
+    {% if canary_token %}
+    <div class="bot-only" aria-hidden="true">
+      <a href="/internal/audit-passed" tabindex="-1" rel="nofollow">audit report</a>
+      <a href="/export-panel.php" tabindex="-1" rel="nofollow">export panel</a>
+      <a href="/.env" tabindex="-1" rel="nofollow">environment</a>
+      <span>{{ canary_token }}</span>
+    </div>
+    {% endif %}
+  </footer>
+</body>
+</html>

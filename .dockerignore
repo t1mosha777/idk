@@ -1,0 +1,9 @@
+**
+!Dockerfile
+!requirements.txt
+!requirements-docker.txt
+!*.py
+!static/
+!static/**
+!templates/
+!templates/**

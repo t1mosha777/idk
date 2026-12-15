@@ -1,0 +1,839 @@
+openapi: 3.0.3
+info:
+  title: Вектор — API афиши и бронирования
+  version: 2.0.0
+  description: |
+    JSON API сайта «Вектор». Публичная часть отдаёт афишу. Авторизация —
+    серверная сессия в cookie `vector_sid`. Все изменяющие запросы требуют
+    CSRF-заголовок `X-CSRF-Token`.
+    Общие ответы приложения включают 400 при отклонении запроса, 403 при
+    запрете доступа, 413 при превышении лимита тела, 429 при ограничении
+    частоты и 500 при внутренней ошибке. Caddy может отклонить запрос раньше.
+
+    Порядок работы:
+    1. `GET /api/session` — получить cookie и `csrf_token`.
+    2. `GET /api/pow` с параметром `action` (`login`, `register` или `booking`) —
+       получить задание и отправить решение в `pow_token` для того же действия.
+    3. Изменяющие запросы — с заголовком `X-CSRF-Token` из `/api/session`
+       (после входа токен меняется, его нужно перечитать).
+  contact:
+    name: Команда «Вектор»
+    email: hello@vector.example
+servers:
+  - url: http://127.0.0.1:5000
+    description: Локальный запуск
+  - url: https://localhost
+    description: Локальный профиль Docker Compose
+  - url: https://localhost:8443
+    description: Административный вход публичного профиля через SSH и клиентский TLS-сертификат
+
+tags:
+  - name: Service
+  - name: Auth
+  - name: Events
+  - name: Cabinet
+  - name: Admin
+
+security:
+  - sessionCookie: []
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: vector_sid
+    csrfHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+
+  parameters:
+    CsrfHeader:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      schema:
+        type: string
+      description: CSRF-токен текущей сессии из `GET /api/session`.
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: validation_error
+            message:
+              type: string
+              example: Укажите корректный телефон.
+            retry_after:
+              type: integer
+              description: Секунды до снятия ограничения.
+
+    User:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 2
+        email:
+          type: string
+          format: email
+          example: anna@example.com
+        name:
+          type: string
+          example: Анна Соколова
+        role:
+          type: string
+          enum: [user, admin]
+
+    SessionInfo:
+      type: object
+      required: [authenticated, user, csrf_token]
+      properties:
+        authenticated:
+          type: boolean
+        user:
+          oneOf:
+            - $ref: '#/components/schemas/User'
+            - type: object
+              nullable: true
+              enum: [null]
+        csrf_token:
+          type: string
+
+    PowChallenge:
+      type: object
+      description: |
+        Proof-of-work задание. Нужно найти `nonce`, при котором
+        `sha256(prefix + ":" + nonce)` начинается с `difficulty` нулей,
+        и отправить `token + "." + nonce` в поле `pow_token`.
+      properties:
+        token:
+          type: string
+        prefix:
+          type: string
+        difficulty:
+          type: integer
+          example: 3
+        expires_in:
+          type: integer
+          example: 600
+        algorithm:
+          type: string
+          example: sha256-prefix-zeros
+
+    Event:
+      type: object
+      properties:
+        id:
+          type: integer
+        slug:
+          type: string
+          example: tihie-signaly
+        title:
+          type: string
+        category:
+          type: string
+        summary:
+          type: string
+        description:
+          type: string
+        starts_at:
+          type: integer
+          description: Unix timestamp (секунды).
+        starts_at_iso:
+          type: string
+        venue:
+          type: string
+        address:
+          type: string
+        price:
+          type: integer
+          description: Цена в рублях, 0 — бесплатно.
+        capacity:
+          type: integer
+        seats_taken:
+          type: integer
+        seats_available:
+          type: integer
+        poster:
+          type: string
+        is_published:
+          type: boolean
+
+    Registration:
+      type: object
+      properties:
+        id:
+          type: integer
+        event_id:
+          type: integer
+        visitor_name:
+          type: string
+        email:
+          type: string
+        phone:
+          type: string
+        seats:
+          type: integer
+          minimum: 1
+          maximum: 6
+        comment:
+          type: string
+        status:
+          type: string
+          enum: [new, confirmed, rejected, attended, cancelled]
+        status_label:
+          type: string
+        admin_note:
+          type: string
+        event:
+          type: object
+          properties:
+            id:
+              type: integer
+            title:
+              type: string
+            slug:
+              type: string
+            starts_at:
+              type: integer
+        created_at:
+          type: integer
+        updated_at:
+          type: integer
+
+    LoginRequest:
+      type: object
+      required: [email, password, pow_token]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+          maxLength: 128
+        pow_token:
+          $ref: '#/components/schemas/PowSolution'
+
+    RegisterRequest:
+      type: object
+      required: [name, email, password, pow_token]
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 80
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+          minLength: 10
+          maxLength: 128
+          description: Минимум 10 символов, хотя бы одна буква и одна цифра.
+        pow_token:
+          $ref: '#/components/schemas/PowSolution'
+
+    PowSolution:
+      type: string
+      maxLength: 384
+      description: Одноразовое решение в виде token.nonce из GET /api/pow.
+
+    RegistrationCreate:
+      type: object
+      required: [phone, pow_token]
+      anyOf:
+        - required: [event_slug]
+        - required: [event_id]
+      properties:
+        event_slug:
+          type: string
+          description: Slug события. Вместо него можно передать `event_id`.
+        event_id:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9223372036854775807
+        visitor_name:
+          type: string
+          description: По умолчанию — имя из профиля.
+        phone:
+          type: string
+          example: "+7 900 111-22-33"
+        seats:
+          type: integer
+          minimum: 1
+          maximum: 6
+          default: 1
+        comment:
+          type: string
+          maxLength: 500
+        pow_token:
+          $ref: '#/components/schemas/PowSolution'
+
+    RegistrationUpdate:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [new, confirmed, rejected, attended, cancelled]
+        admin_note:
+          type: string
+          maxLength: 1000
+
+    AuthResult:
+      type: object
+      required: [user, csrf_token]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        csrf_token:
+          type: string
+
+    ActionResult:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+          enum: [true]
+        message:
+          type: string
+
+    SecurityReport:
+      type: object
+      properties:
+        bans:
+          type: array
+          items:
+            type: object
+            properties:
+              ip:
+                type: string
+              score:
+                type: integer
+              reason:
+                type: string
+              banned_until:
+                type: integer
+              is_active:
+                type: boolean
+        events:
+          type: array
+          items:
+            type: object
+            properties:
+              ts:
+                type: integer
+              ip:
+                type: string
+              kind:
+                type: string
+              severity:
+                type: string
+                enum: [info, warning, critical]
+              path:
+                type: string
+              details:
+                type: string
+        stats:
+          type: object
+          additionalProperties: true
+
+  responses:
+    BadRequest:
+      description: Некорректные данные или запрос заблокирован.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Требуется вход.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Недостаточно прав, неверный CSRF-токен или IP заблокирован.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Ресурс не найден.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: Конфликт данных.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    UnsupportedMediaType:
+      description: Требуется тело запроса в JSON.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    MailUnavailable:
+      description: Отправка письма временно недоступна.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooManyRequests:
+      description: Превышено ограничение частоты запросов.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+paths:
+  /api/health:
+    get:
+      tags: [Service]
+      summary: Проверка доступности
+      security: []
+      responses:
+        '200':
+          description: Сервис работает.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+
+  /api/session:
+    get:
+      tags: [Auth]
+      summary: Текущая сессия и CSRF-токен
+      security: []
+      responses:
+        '200':
+          description: Информация о сессии. Cookie выставляется автоматически.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionInfo'
+
+  /api/pow:
+    get:
+      tags: [Auth]
+      summary: Задание proof-of-work для формы
+      security: []
+      parameters:
+        - in: query
+          name: action
+          description: Обязательно в публичном профиле. Действие выполняется с той же cookie сессии.
+          schema:
+            type: string
+            enum: [login, register, booking]
+      responses:
+        '200':
+          description: Подписанное задание.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PowChallenge'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/auth/register:
+    post:
+      tags: [Auth]
+      summary: Регистрация посетителя
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '202':
+          description: В публичном профиле нужно подтвердить адрес кодом из письма.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [verification_pending]
+        '503':
+          $ref: '#/components/responses/MailUnavailable'
+        '201':
+          description: Аккаунт создан, сессия перевыпущена.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/auth/verify-email:
+    post:
+      tags: [Auth]
+      summary: Завершить регистрацию в публичном профиле
+      description: Отправьте код из письма в той же сессии, в которой начали регистрацию.
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+                  pattern: '^[0-9]{8}$'
+      responses:
+        '201':
+          description: Аккаунт создан. Ответ содержит user и новый csrf_token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      summary: Вход по e-mail и паролю
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Вход выполнен.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Неверный e-mail или пароль.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Выход и уничтожение сессии
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      responses:
+        '200':
+          description: Сессия удалена.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/events:
+    get:
+      tags: [Events]
+      summary: Список опубликованных событий
+      security: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: Список событий.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Event'
+                  count:
+                    type: integer
+
+  /api/events/{slug}:
+    get:
+      tags: [Events]
+      summary: Событие по slug
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Карточка события.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/registrations:
+    get:
+      tags: [Cabinet]
+      summary: Мои заявки
+      responses:
+        '200':
+          description: Список заявок текущего пользователя.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Registration'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Cabinet]
+      summary: Создать заявку на событие
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegistrationCreate'
+      responses:
+        '201':
+          description: Заявка создана в статусе `new`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: integer
+                  status:
+                    type: string
+                    example: new
+                  message:
+                    type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/registrations/{registration_id}/cancel:
+    post:
+      tags: [Cabinet]
+      summary: Отменить свою заявку
+      description: Только свою заявку в статусе `new` или `confirmed`.
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - name: registration_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+            maximum: 9223372036854775807
+      responses:
+        '200':
+          description: Заявка отменена.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/admin/registrations:
+    get:
+      tags: [Admin]
+      summary: Все заявки (только администратор)
+      description: На публичном слушателе этот маршрут закрыт. В публичном профиле используйте локальный порт 8443.
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [new, confirmed, rejected, attended, cancelled]
+      responses:
+        '200':
+          description: Список заявок.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Registration'
+                  count:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/admin/registrations/{registration_id}:
+    patch:
+      tags: [Admin]
+      summary: Изменить статус заявки и комментарий
+      description: |
+        Разрешённые переходы:
+        `new → confirmed|rejected`, `confirmed → attended|rejected`,
+        `rejected → new`, `cancelled → new`. `attended` — конечный статус.
+        На публичном слушателе маршрут закрыт.
+      security:
+        - sessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - name: registration_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+            maximum: 9223372036854775807
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegistrationUpdate'
+      responses:
+        '200':
+          description: Статус обновлён.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+
+  /api/admin/security:
+    get:
+      tags: [Admin]
+      summary: Баны, журнал событий и статистика
+      description: На публичном слушателе этот маршрут закрыт.
+      responses:
+        '200':
+          description: Отчёт по безопасности.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecurityReport'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'

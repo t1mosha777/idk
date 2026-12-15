@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Афиша — {{ app_name }}{% endblock %}
+
+{% block content %}
+<section class="page-head">
+  <div class="container">
+    <h1>Афиша</h1>
+    <p class="lead">Все опубликованные события. Выберите подходящее и оставьте заявку.</p>
+  </div>
+</section>
+
+<section class="section section--tight">
+  <div class="container">
+    {% if events %}
+      <ul class="event-list">
+        {% for event in events %}
+          {% include "_event_card.html" %}
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p class="muted">Пока нет опубликованных событий.</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}
