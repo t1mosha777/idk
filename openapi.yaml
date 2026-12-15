@@ -623,6 +623,8 @@ paths:
                       $ref: '#/components/schemas/Event'
                   count:
                     type: integer
+        '400':
+          $ref: '#/components/responses/BadRequest'
 
   /api/events/{slug}:
     get:
@@ -642,6 +644,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Event'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
 

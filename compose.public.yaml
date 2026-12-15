@@ -6,6 +6,7 @@ services:
       - "127.0.0.1:8443:8443"
     environment:
       VECTOR_DOMAIN: "${VECTOR_DOMAIN:?Set the public DNS hostname}"
+      VECTOR_ADMIN_PROXY_TOKEN: "${VECTOR_ADMIN_PROXY_TOKEN:?Set the private admin proxy token}"
     volumes: !override
       - ./Caddyfile.public:/etc/caddy/Caddyfile:ro
       - "${VECTOR_ADMIN_CA_FILE:?Set the path to the admin client CA certificate}:/etc/caddy/admin-ca.crt:ro"
@@ -15,6 +16,7 @@ services:
     image: vector-app:production
     environment:
       PUBLIC_DEPLOYMENT: "1"
+      VECTOR_ADMIN_PROXY_TOKEN: "${VECTOR_ADMIN_PROXY_TOKEN:?Set the private admin proxy token}"
       MAIL_QUEUE_DIR: /var/lib/vector-mail
       BAN_ENFORCE_LOOPBACK: "0"
       TRUSTED_HOSTS: "${VECTOR_DOMAIN:?Set the public DNS hostname},localhost"

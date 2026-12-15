@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, unquote_to_bytes, urlsplit
 
 from flask import Flask, Response, abort, g, jsonify, redirect, render_template, request
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -128,6 +128,10 @@ def register_hooks(app: Flask) -> None:
         if admin_path and not security.admin_channel():
             abort(404)
 
+        decoded_path = unquote(request.path)
+        if "\x00" in decoded_path or b"\x00" in unquote_to_bytes(request.query_string):
+            abort(400)
+
         if config.FORCE_HTTPS and not request.is_secure:
             return redirect(request.url.replace("http://", "https://", 1), code=308)
 
@@ -151,7 +155,7 @@ def register_hooks(app: Flask) -> None:
             )
             return security.ban_response(ban)
 
-        path = unquote(request.path).rstrip("/").lower() or "/"
+        path = decoded_path.rstrip("/").lower() or "/"
         if path in security.TRAP_PATHS or any(
             path.startswith(prefix) for prefix in security.TRAP_PREFIXES
         ):

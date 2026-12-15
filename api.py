@@ -31,7 +31,7 @@ def json_body(*text_fields: str) -> dict | None:
     for field in text_fields:
         if field in data:
             value = data[field]
-            if not isinstance(value, str):
+            if not isinstance(value, str) or "\x00" in value:
                 abort(400)
             try:
                 value.encode("utf-8")

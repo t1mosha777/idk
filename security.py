@@ -136,8 +136,11 @@ def login_rate_limited(ip: str, email: str) -> bool:
 
 def admin_channel() -> bool:
     return not config.PUBLIC_DEPLOYMENT or (
-        request.is_secure and request.host == "localhost:8443"
-        and request.headers.get("X-Vector-Admin-Verified") == "1"
+        bool(config.ADMIN_PROXY_TOKEN) and request.is_secure and request.host == "localhost:8443"
+        and hmac.compare_digest(
+            request.headers.get("X-Vector-Admin-Verified", "").encode("utf-8"),
+            config.ADMIN_PROXY_TOKEN.encode("ascii"),
+        )
     )
 
 

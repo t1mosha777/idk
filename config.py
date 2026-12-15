@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from pathlib import Path
 
@@ -111,6 +112,9 @@ API_RATE_LIMIT = env_int("API_RATE_LIMIT", 90)
 ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "admin@vector.local")
 TESTING = env_bool("TESTING", False)
 PUBLIC_DEPLOYMENT = env_bool("PUBLIC_DEPLOYMENT", False)
+ADMIN_PROXY_TOKEN = os.environ.get("VECTOR_ADMIN_PROXY_TOKEN", "")
+if ADMIN_PROXY_TOKEN and not re.fullmatch(r"[a-f0-9]{64}", ADMIN_PROXY_TOKEN):
+    raise RuntimeError("VECTOR_ADMIN_PROXY_TOKEN must contain 64 lowercase hexadecimal characters")
 DEMO_EMAILS = ("anna@example.com", "maksim@example.com")
 PENDING_RESERVATION_TTL = 3600 if PUBLIC_DEPLOYMENT else 0
 

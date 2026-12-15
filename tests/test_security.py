@@ -755,6 +755,33 @@ class SecurityTestCase(unittest.TestCase):
             self.assertEqual(self.login(email=ADMIN_EMAIL, password=ADMIN_PASSWORD).status_code, 200)
             self.assertFalse(self.client.get("/api/session").get_json()["authenticated"])
 
+    def test_public_admin_channel_requires_private_proxy_token(self) -> None:
+        token = secrets.token_hex(32)
+        private_url = "https://localhost:8443"
+        with patch.object(config, "PUBLIC_DEPLOYMENT", True):
+            for configured in ("", token):
+                with self.subTest(configured=bool(configured)), patch.object(config, "ADMIN_PROXY_TOKEN", configured):
+                    response = self.client.get(
+                        "/api/admin/security", base_url=private_url,
+                        headers={"X-Vector-Admin-Verified": "1"},
+                    )
+                    self.assertEqual(response.status_code, 404)
+            with patch.object(config, "ADMIN_PROXY_TOKEN", token):
+                response = self.client.get(
+                    "/api/admin/security", base_url=private_url,
+                    headers={"X-Vector-Admin-Verified": token},
+                )
+                self.assertEqual(response.status_code, 401)
+
+    def test_null_in_event_url_is_rejected_before_database_access(self) -> None:
+        for path in ("/api/events/event%00slug", "/events/event%00slug", "/api/events?limit=%00"):
+            with self.subTest(path=path), patch.object(db, "execute") as execute:
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 400)
+                execute.assert_not_called()
+                if path.startswith("/api/"):
+                    self.assertEqual(response.get_json()["error"]["code"], "bad_request")
+
     def test_pending_reservation_expiry_preserves_confirmed(self) -> None:
         with app.app_context():
             event = dict(db.query_one("SELECT * FROM events WHERE id = ?", (self.event_id,)))

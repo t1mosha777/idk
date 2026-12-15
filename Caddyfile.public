@@ -49,7 +49,7 @@ https://localhost:8443 {
 		}
 	}
 	reverse_proxy app:8000 {
-		header_up X-Vector-Admin-Verified 1
+		header_up X-Vector-Admin-Verified {env.VECTOR_ADMIN_PROXY_TOKEN}
 		header_down -Server
 		transport http {
 			max_conns_per_host 16
