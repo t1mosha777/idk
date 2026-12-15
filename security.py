@@ -13,7 +13,6 @@ import logging
 import os
 import re
 import secrets
-import sqlite3
 import threading
 import time
 import unicodedata
@@ -404,7 +403,7 @@ def record_event(
                 details[:1000],
             ),
         )
-    except sqlite3.Error as error:
+    except db.ERRORS as error:
         logger.error("Security event could not be stored (%s)", type(error).__name__)
 
 
@@ -469,7 +468,7 @@ def add_score(ip: str, points: int, reason: str, kind: str = "bot_score") -> Non
                 f"Автобан до {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(banned_until))} (score={score})",
                 ip=ip,
             )
-    except sqlite3.Error as error:
+    except db.ERRORS as error:
         logger.error("IP reputation could not be updated (%s)", type(error).__name__)
 
 
@@ -519,7 +518,7 @@ def audit(actor: dict | None, action: str, target: str = "", details: str = "") 
                 details[:1000],
             ),
         )
-    except sqlite3.Error as error:
+    except db.ERRORS as error:
         logger.error("Audit log entry could not be stored (%s)", type(error).__name__)
 
 
@@ -656,7 +655,7 @@ def verify_pow(value: str | None, action: str) -> tuple[bool, str]:
     with db.transaction():
         db.execute("DELETE FROM pow_used WHERE used_at < ?", (now - config.POW_TTL,))
         claimed = db.execute(
-            "INSERT OR IGNORE INTO pow_used (id, used_at) VALUES (?, ?)",
+            "INSERT INTO pow_used (id, used_at) VALUES (?, ?) ON CONFLICT(id) DO NOTHING",
             (challenge_id, now),
         )
         if claimed.rowcount != 1:

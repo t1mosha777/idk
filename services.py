@@ -29,17 +29,18 @@ def list_events(
     include_unpublished: bool = False,
     limit: int = 100,
 ) -> list[dict]:
+    search = _like(q[:80]) if q else None
+    category = category[:60] or None
     rows = db.query(
         """
         SELECT * FROM event_inventory
-         WHERE (?1 OR is_published = 1)
-           AND (?2 IS NULL OR title LIKE ?2 ESCAPE '\\' OR summary LIKE ?2 ESCAPE '\\'
-                OR venue LIKE ?2 ESCAPE '\\')
-           AND (?3 IS NULL OR category = ?3)
-         ORDER BY starts_at ASC LIMIT ?4
+         WHERE (? OR is_published = 1)
+           AND (? IS NULL OR LOWER(title) LIKE LOWER(?) ESCAPE '\\'
+                OR LOWER(summary) LIKE LOWER(?) ESCAPE '\\' OR LOWER(venue) LIKE LOWER(?) ESCAPE '\\')
+           AND (? IS NULL OR category = ?)
+         ORDER BY starts_at ASC LIMIT ?
         """,
-        (include_unpublished, _like(q[:80]) if q else None,
-         category[:60] if category else None, max(1, min(limit, 200))),
+        (include_unpublished, search, search, search, search, category, category, max(1, min(limit, 200))),
     )
     return [dict(row, available=max(0, row["capacity"] - row["taken"])) for row in rows]
 
@@ -90,8 +91,8 @@ def unique_slug(title: str, *, exclude_id: int | None = None) -> str:
     counter = 2
     while True:
         row = db.query_one(
-            "SELECT id FROM events WHERE slug = ? AND id IS NOT ?",
-            (candidate, exclude_id or None),
+            "SELECT id FROM events WHERE slug = ? AND (? IS NULL OR id <> ?)",
+            (candidate, exclude_id or None, exclude_id or None),
         )
         if row is None:
             return candidate
@@ -101,11 +102,12 @@ def unique_slug(title: str, *, exclude_id: int | None = None) -> str:
 
 def create_event(data: dict) -> int:
     slug = unique_slug(data["title"])
-    cursor = db.execute(
+    row = db.query_one(
         """
         INSERT INTO events (slug, title, category, summary, description, starts_at,
                             venue, address, price, capacity, poster, is_published, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        RETURNING id
         """,
         (
             slug,
@@ -123,7 +125,7 @@ def create_event(data: dict) -> int:
             int(time.time()),
         ),
     )
-    return int(cursor.lastrowid)
+    return int(row["id"])
 
 
 # --------------------------------------------------------------------------
@@ -210,11 +212,12 @@ def create_registration(
         if taken + seats > event["capacity"]:
             return None, "Свободных мест недостаточно. Попробуйте меньшее количество."
 
-        registration_id = db.execute(
+        registration = db.query_one(
             """
             INSERT INTO registrations (event_id, user_id, visitor_name, email, phone,
                                        seats, comment, status, admin_note, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, 'new', '', ?, ?)
+            RETURNING id
             """,
             (
                 event["id"],
@@ -227,7 +230,8 @@ def create_registration(
                 now,
                 now,
             ),
-        ).lastrowid
+        )
+        registration_id = registration["id"]
         security.audit(user, "registration_create", f"registration={registration_id}")
     return registration_id, "Заявка отправлена. Администратор рассмотрит её в ближайшее время."
 
@@ -275,22 +279,26 @@ def list_registrations(
     limit: int = 200,
     offset: int = 0,
 ) -> list[dict]:
+    search = _like(q[:100]) if q else None
+    status = status if status in STATUS_LABELS else None
+    event_id = event_id or None
     rows = db.query(
         """
         SELECT r.*, e.title AS event_title, e.slug AS event_slug, e.starts_at
           FROM registrations r
           JOIN events e ON e.id = r.event_id
-         WHERE (?1 IS NULL OR r.status = ?1)
-           AND (?2 IS NULL OR r.event_id = ?2)
-           AND (?3 IS NULL OR r.visitor_name LIKE ?3 ESCAPE '\\' OR r.email LIKE ?3 ESCAPE '\\'
-                OR r.phone LIKE ?3 ESCAPE '\\' OR e.title LIKE ?3 ESCAPE '\\')
+         WHERE (? IS NULL OR r.status = ?)
+           AND (? IS NULL OR r.event_id = ?)
+           AND (? IS NULL OR LOWER(r.visitor_name) LIKE LOWER(?) ESCAPE '\\'
+                OR LOWER(r.email) LIKE LOWER(?) ESCAPE '\\' OR r.phone LIKE ? ESCAPE '\\'
+                OR LOWER(e.title) LIKE LOWER(?) ESCAPE '\\')
          ORDER BY
            CASE r.status WHEN 'new' THEN 0 WHEN 'confirmed' THEN 1 ELSE 2 END,
            r.created_at DESC
-         LIMIT ?4 OFFSET ?5
+         LIMIT ? OFFSET ?
         """,
-        (status if status in STATUS_LABELS else None, event_id or None,
-         _like(q[:100]) if q else None, max(1, min(limit, 500)), max(0, offset)),
+        (status, status, event_id, event_id, search, search, search, search, search,
+         max(1, min(limit, 500)), max(0, offset)),
     )
     return [dict(row) for row in rows]
 

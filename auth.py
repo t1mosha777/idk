@@ -1,7 +1,6 @@
 """Аутентификация: вход, регистрация и выход."""
 from __future__ import annotations
 
-import sqlite3
 import time
 
 from flask import (
@@ -171,20 +170,21 @@ def register_post():
 
     now = int(time.time())
     try:
-        cursor = db.execute(
+        user = db.query_one(
             """
             INSERT INTO users (email, name, password_hash, role, is_active, failed_logins,
                                locked_until, created_at)
             VALUES (?, ?, ?, 'user', 1, 0, 0, ?)
+            RETURNING id
             """,
             (email, name, security.hash_password(password), now),
         )
-    except sqlite3.IntegrityError:
+    except db.INTEGRITY_ERRORS:
         return _render_auth(
             active_panel="register",
             register_error="Не удалось создать аккаунт. Попробуйте войти или использовать другой e-mail.",
         ), 409
-    user_id = int(cursor.lastrowid)
+    user_id = int(user["id"])
     security.rotate_session(user_id)
     security.audit(g.user, "register", f"user={user_id}", email)
     flash("Аккаунт создан. Добро пожаловать!", "success")

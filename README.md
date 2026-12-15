@@ -377,6 +377,7 @@ python manage.py stats                # статистика
 | `SECRET_KEY` | генерируется в `data/secret.key` | подпись CSRF, PoW, токенов |
 | `DATA_DIR` | `./data` | папка БД и ключа |
 | `DATABASE_PATH` | `data/vector.db` | путь к SQLite |
+| `DATABASE_URL` | не задана | строка подключения PostgreSQL. При наличии приложение использует PostgreSQL вместо SQLite. Храните её в секретах хостинга |
 | `ADMIN_PASSWORD` | случайный | пароль админа при `seed` |
 | `BAN_ENFORCE_LOOPBACK` | `0` | блокировать ли 127.0.0.1 |
 | `TRUSTED_HOSTS` | `localhost,127.0.0.1,::1` | разрешённые имена хоста через запятую, без портов |
@@ -418,7 +419,7 @@ curl --cacert vector-local-ca.crt https://localhost/api/health
 .
 ├── app.py                 # фабрика Flask, хуки, заголовки, ошибки
 ├── config.py              # настройки и секретный ключ
-├── db.py                  # SQLite, схема, транзакции
+├── db.py                  # SQLite / PostgreSQL, схема, транзакции
 ├── security.py            # сессии, CSRF, пароли, баны, PoW, ловушки
 ├── services.py            # события, заявки, статистика
 ├── auth.py                # вход, регистрация, выход

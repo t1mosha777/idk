@@ -248,15 +248,19 @@ def seed() -> None:
             )
         db.execute(
             """
-            INSERT OR REPLACE INTO bans (ip, score, reason, created_at, updated_at, banned_until)
+            INSERT INTO bans (ip, score, reason, created_at, updated_at, banned_until)
             VALUES ('203.0.113.66', 70, 'Ловушка: /wp-login.php', ?, ?, ?)
+            ON CONFLICT(ip) DO UPDATE SET score = excluded.score, reason = excluded.reason,
+                created_at = excluded.created_at, updated_at = excluded.updated_at, banned_until = excluded.banned_until
             """,
             (now - 5400, now - 5400, now + 3600),
         )
         db.execute(
             """
-            INSERT OR REPLACE INTO bans (ip, score, reason, created_at, updated_at, banned_until)
+            INSERT INTO bans (ip, score, reason, created_at, updated_at, banned_until)
             VALUES ('198.51.100.24', 60, 'SQL-инъекция в поиске', ?, ?, ?)
+            ON CONFLICT(ip) DO UPDATE SET score = excluded.score, reason = excluded.reason,
+                created_at = excluded.created_at, updated_at = excluded.updated_at, banned_until = excluded.banned_until
             """,
             (now - 1200, now - 1200, now + 900),
         )
@@ -349,6 +353,8 @@ def reset_demo_passwords() -> None:
 
 
 def backup_database() -> None:
+    if config.DATABASE_URL:
+        sys.exit("Для PostgreSQL используйте pg_dump или резервные копии провайдера.")
     directory = config.DATA_DIR / "backups"
     directory.mkdir(mode=0o700, exist_ok=True)
     target = directory / time.strftime("vector-%Y%m%dT%H%M%SZ.db", time.gmtime())

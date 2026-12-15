@@ -4,7 +4,6 @@ from __future__ import annotations
 import re
 import hmac
 import secrets
-import sqlite3
 import time
 
 from flask import g
@@ -27,13 +26,16 @@ def begin(email: str, name: str, password: str) -> bool:
         with db.transaction(), closing(mail_outbox.connect()) as outbox:
             db.execute("DELETE FROM email_verifications WHERE expires_at <= ?", (now,))
             db.execute(
-                """INSERT OR REPLACE INTO email_verifications
+                """INSERT INTO email_verifications
                    (session_hash, email, name, password_hash, code, expires_at)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(session_hash) DO UPDATE SET
+                       email = excluded.email, name = excluded.name, password_hash = excluded.password_hash,
+                       code = excluded.code, expires_at = excluded.expires_at, sent_at = NULL, attempts = 0""",
                 (session_hash, email, name, password_hash, code_digest(session_hash, code), now + 900),
             )
             mail_outbox.enqueue(outbox, secrets.token_hex(16), email, code, now, now + 900)
-    except (OSError, sqlite3.Error):
+    except (OSError, *db.ERRORS):
         return False
     return True
 
@@ -58,13 +60,13 @@ def confirm(code: str) -> bool:
             db.execute("UPDATE email_verifications SET attempts = attempts + 1 WHERE session_hash = ?", (session_hash,))
             return False
         db.execute("DELETE FROM email_verifications WHERE session_hash = ?", (session_hash,))
-        try:
-            user = db.execute(
-                "INSERT INTO users (email, name, password_hash, created_at) VALUES (?, ?, ?, ?)",
-                (pending["email"], pending["name"], pending["password_hash"], now),
-            )
-        except sqlite3.IntegrityError:
+        user = db.query_one(
+            """INSERT INTO users (email, name, password_hash, created_at)
+               VALUES (?, ?, ?, ?) ON CONFLICT(email) DO NOTHING RETURNING id""",
+            (pending["email"], pending["name"], pending["password_hash"], now),
+        )
+        if user is None:
             return False
-        security.rotate_session(user.lastrowid)
+        security.rotate_session(user["id"])
         security.audit(g.user, "register", "email_verified")
         return True

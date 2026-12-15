@@ -73,6 +73,7 @@ def _load_secret_key() -> str:
 
 SECRET_KEY = _load_secret_key()
 DATABASE_PATH = os.environ.get("DATABASE_PATH") or str(DATA_DIR / "vector.db")
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
 
 APP_NAME = "Вектор"
 HOST = os.environ.get("HOST", "127.0.0.1")
