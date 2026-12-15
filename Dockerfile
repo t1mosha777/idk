@@ -5,9 +5,9 @@ WORKDIR /app
 
 COPY requirements.txt requirements-docker.txt ./
 RUN pip install --no-cache-dir -r requirements-docker.txt \
-    && mkdir -p /var/lib/vector /var/lib/vector-mail \
-    && chown 10001:10001 /var/lib/vector /var/lib/vector-mail \
-    && chmod 0700 /var/lib/vector /var/lib/vector-mail
+    && mkdir -p /var/lib/vector \
+    && chown 10001:10001 /var/lib/vector \
+    && chmod 0700 /var/lib/vector
 
 COPY *.py ./
 COPY static ./static

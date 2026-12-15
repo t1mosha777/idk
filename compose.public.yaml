@@ -17,53 +17,5 @@ services:
     environment:
       PUBLIC_DEPLOYMENT: "1"
       VECTOR_ADMIN_PROXY_TOKEN: "${VECTOR_ADMIN_PROXY_TOKEN:?Set the private admin proxy token}"
-      MAIL_QUEUE_DIR: /var/lib/vector-mail
       BAN_ENFORCE_LOOPBACK: "0"
       TRUSTED_HOSTS: "${VECTOR_DOMAIN:?Set the public DNS hostname},localhost"
-    volumes:
-      - mail_queue:/var/lib/vector-mail
-
-  mail:
-    image: vector-app:production
-    pull_policy: never
-    command: ["python", "send_verification_mail.py"]
-    restart: unless-stopped
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    mem_limit: 96m
-    pids_limit: 16
-    environment:
-      MAIL_QUEUE_DIR: /var/lib/vector-mail
-      VECTOR_SMTP_HOST: "${VECTOR_SMTP_HOST:?Set the SMTP host}"
-      VECTOR_SMTP_PORT: "${VECTOR_SMTP_PORT:-587}"
-      VECTOR_SMTP_USER: "${VECTOR_SMTP_USER:?Set the SMTP user}"
-      VECTOR_SMTP_FROM: "${VECTOR_SMTP_FROM:?Set the verified sender address}"
-    volumes:
-      - mail_queue:/var/lib/vector-mail
-    secrets: [vector_smtp_password]
-    networks: [mail_egress]
-    depends_on:
-      app:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "python", "-m", "mail_outbox"]
-      interval: 30s
-      timeout: 5s
-      retries: 2
-      start_period: 10s
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-
-networks:
-  mail_egress: {}
-
-volumes:
-  mail_queue: {}
-
-secrets:
-  vector_smtp_password:
-    file: "${VECTOR_SMTP_PASSWORD_FILE:?Set the path to the SMTP password file}"

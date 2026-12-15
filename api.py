@@ -8,7 +8,6 @@ from flask import Blueprint, abort, g, jsonify, request
 
 import db
 import config
-import email_verification
 import security
 import services
 
@@ -52,7 +51,10 @@ def verify_pow(body: dict, action: str):
 def user_payload(user: dict | None) -> dict | None:
     if not user:
         return None
-    return {"id": user["id"], "email": user["email"], "name": user["name"], "role": user["role"]}
+    return {
+        "id": user["id"], "email": user["email"], "username": user["username"],
+        "name": user["name"], "role": user["role"],
+    }
 
 
 def serialize_event(event: dict) -> dict:
@@ -99,6 +101,8 @@ def serialize_registration(row: dict) -> dict:
         }
     if row.get("admin_note"):
         payload["admin_note"] = row["admin_note"]
+    if row.get("username"):
+        payload["username"] = row["username"]
     return payload
 
 
@@ -136,22 +140,22 @@ def pow_challenge():
 
 @api_bp.post("/auth/login")
 def login():
-    body = json_body("email", "password", "pow_token")
+    body = json_body("login", "email", "username", "password", "pow_token")
     if body is None:
         return error("invalid_content_type", "Ожидается JSON (application/json)", 415)
 
     ip = security.client_ip()
-    email = security.normalize_email(body.get("email"))
+    login = security.normalize_login(body.get("login") or body.get("email") or body.get("username"))
     password = body.get("password", "")
 
-    if security.login_rate_limited(ip, email):
+    if security.login_rate_limited(ip, login):
         return error("rate_limited", "Слишком много попыток. Повторите позже.", 429)
 
     pow_error = verify_pow(body, "login")
     if pow_error is not None:
         return pow_error
-    if not security.authenticate(email, password, "api"):
-        return error("invalid_credentials", "Неверный e-mail или пароль.", 401)
+    if not security.authenticate(login, password, "api"):
+        return error("invalid_credentials", "Неверный логин или пароль.", 401)
 
     return jsonify(
         {"user": user_payload(g.user), "csrf_token": security.current_csrf()}
@@ -160,13 +164,13 @@ def login():
 
 @api_bp.post("/auth/register")
 def register():
-    body = json_body("name", "email", "password", "pow_token")
+    body = json_body("name", "username", "password", "pow_token")
     if body is None:
         return error("invalid_content_type", "Ожидается JSON (application/json)", 415)
 
     ip = security.client_ip()
     name = security.clean_text(body.get("name"), limit=80)
-    email = security.normalize_email(body.get("email"))
+    username = security.normalize_username(body.get("username"))
     password = body.get("password", "")
 
     if security.rate_limit_exceeded(f"register:ip:{ip}", 6, 3600):
@@ -178,59 +182,18 @@ def register():
     validation_error = None
     if len(name) < 2:
         validation_error = "Укажите имя (не короче 2 символов)."
-    elif not security.validate_email(email):
-        validation_error = "Укажите корректный e-mail."
+    elif not username:
+        validation_error = "Имя пользователя должно содержать от 3 до 32 латинских букв, цифр, дефисов или подчёркиваний и начинаться с буквы или цифры."
     else:
         validation_error = security.validate_password(password)
     if validation_error:
         return error("validation_error", validation_error, 400)
-    if config.PUBLIC_DEPLOYMENT:
-        if not email_verification.begin(email, name, password):
-            return error("mail_unavailable", "Отправка письма временно недоступна.", 503)
-        return jsonify({"status": "verification_pending"}), 202
-    if db.query_one("SELECT id FROM users WHERE email = ?", (email,)):
-        return error(
-            "registration_failed",
-            "Не удалось создать аккаунт. Попробуйте войти или использовать другой e-mail.",
-            409,
-        )
-
-    now = int(time.time())
-    try:
-        user = db.query_one(
-            """
-            INSERT INTO users (email, name, password_hash, role, is_active, failed_logins,
-                               locked_until, created_at)
-            VALUES (?, ?, ?, 'user', 1, 0, 0, ?)
-            RETURNING id
-            """,
-            (email, name, security.hash_password(password), now),
-        )
-    except db.INTEGRITY_ERRORS:
-        return error(
-            "registration_failed",
-            "Не удалось создать аккаунт. Попробуйте войти или использовать другой e-mail.",
-            409,
-        )
-    user_id = int(user["id"])
-    security.rotate_session(user_id)
-    security.audit(g.user, "register", "api", email)
+    if not security.register_visitor(username, name, password):
+        return error("registration_failed", "Это имя пользователя уже занято.", 409)
     return (
         jsonify({"user": user_payload(g.user), "csrf_token": security.current_csrf()}),
         201,
     )
-
-
-@api_bp.post("/auth/verify-email")
-def verify_email():
-    if not config.PUBLIC_DEPLOYMENT:
-        return error("not_found", "Не найдено.", 404)
-    body = json_body("code")
-    if body is None:
-        return error("invalid_content_type", "Ожидается JSON (application/json)", 415)
-    if not email_verification.confirm(body.get("code", "")):
-        return error("invalid_code", "Код недействителен или регистрация уже завершена.", 400)
-    return jsonify({"user": user_payload(g.user), "csrf_token": security.current_csrf()}), 201
 
 
 @api_bp.post("/auth/logout")

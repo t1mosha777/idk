@@ -5,7 +5,7 @@
 <section class="page-head">
   <div class="container">
     <h1>Личный кабинет</h1>
-    <p class="lead">{{ current_user.name }} · {{ current_user.email }}</p>
+    <p class="lead">{{ current_user.name }} · {{ current_user.username or current_user.email }}</p>
   </div>
 </section>
 

@@ -56,7 +56,7 @@
             <td>
               <strong><bdi>{{ item.visitor_name }}</bdi></strong>
               {% if item.visitor_name | unusual_text %}<p role="note">В имени есть невидимые форматирующие символы.</p>{% endif %}
-              <div class="muted small">{{ item.email }}</div>
+              <div class="muted small">{{ item.username or item.email }}</div>
               <div class="muted small">{{ item.phone }}</div>
             </td>
             <td>
@@ -128,7 +128,7 @@
         <ul class="feed">
           {% for user in locked_users %}
             <li class="feed-item feed-item--warning">
-              <span>{{ user.email }}</span>
+              <span>{{ user.username or user.email }}</span>
               <span class="muted small">до {{ user.locked_until|dt }}</span>
               <form method="post" action="{{ url_for('admin.unlock', user_id=user.id) }}" class="inline-form">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

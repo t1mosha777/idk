@@ -127,6 +127,31 @@ def normalize_email(value: str | None) -> str:
     email = (value or "").strip(" ")
     return email.lower() if validate_email(email) else ""
 
+
+def normalize_username(value: str | None) -> str:
+    username = (value or "").strip(" ")
+    return username.lower() if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{2,31}", username) else ""
+
+
+def normalize_login(value: str | None) -> str:
+    return normalize_email(value) or normalize_username(value)
+
+
+def register_visitor(username: str, name: str, password: str) -> bool:
+    password_hash = hash_password(password)
+    with db.transaction():
+        # Служебное значение для старой схемы, где users.email обязателен.
+        user = db.query_one(
+            """INSERT INTO users (username, email, name, password_hash, created_at)
+               VALUES (?, ?, ?, ?, ?) ON CONFLICT(username) DO NOTHING RETURNING id""",
+            (username, f"username:{username}", name, password_hash, now_ts()),
+        )
+        if user is None:
+            return False
+        rotate_session(user["id"])
+        audit(g.user, "register", f"user={user['id']}")
+        return True
+
 def login_rate_limited(ip: str, email: str) -> bool:
     scope = "admin" if config.PUBLIC_DEPLOYMENT and admin_channel() else "login"
     return rate_limit_exceeded(f"{scope}:ip:{ip}", 15, 60) or rate_limit_exceeded(
@@ -157,9 +182,12 @@ def account_available(row, *, passkey_verified: bool = False) -> bool:
     )
 
 
-def authenticate(email: str, password: str, channel: str) -> bool:
+def authenticate(login: str, password: str, channel: str) -> bool:
     ip = client_ip()
-    user = db.query_one("SELECT id, password_hash FROM users WHERE email = ?", (email,))
+    if "@" in login:
+        user = db.query_one("SELECT id, password_hash FROM users WHERE email = ? AND username IS NULL", (login,))
+    else:
+        user = db.query_one("SELECT id, password_hash FROM users WHERE username = ?", (login,))
     password_hash = user["password_hash"] if user else None
     password_ok = len(password) <= 128 and verify_password(password, password_hash)
     now = now_ts()
@@ -170,7 +198,7 @@ def authenticate(email: str, password: str, channel: str) -> bool:
         if current is not None and current["locked_until"] > now:
             reason = "locked"
         elif account_available(current) and current["password_hash"] == password_hash:
-            if password_ok and validate_email(email):
+            if password_ok and login:
                 db.execute(
                     "UPDATE users SET failed_logins = 0, locked_until = 0 WHERE id = ?",
                     (current["id"],),
@@ -182,14 +210,14 @@ def authenticate(email: str, password: str, channel: str) -> bool:
                 locked_until = 0
                 if fails >= 5:
                     fails, locked_until = 0, now + 900
-                    record_event("account_locked", "warning", f"Блокировка аккаунта {email}")
+                    record_event("account_locked", "warning", f"Блокировка аккаунта {login}")
                 db.execute(
                     "UPDATE users SET failed_logins = ?, locked_until = ? WHERE id = ?",
                     (fails, locked_until, current["id"]),
                 )
         db.execute(
             "INSERT INTO login_attempts (ts, ip, email, success, reason) VALUES (?, ?, ?, ?, ?)",
-            (now, ip, email or "-", int(success), reason),
+            (now, ip, login or "-", int(success), reason),
         )
     if success:
         audit(g.user, "login", channel)
@@ -218,7 +246,8 @@ def _session_payload(row) -> tuple[dict | None, dict | None]:
     ):
         user_data = {
             "id": row["uid"],
-            "email": row["email"],
+            "email": row["email"] if row["username"] is None else None,
+            "username": row["username"],
             "name": row["name"],
             "role": row["role"],
         }
@@ -234,7 +263,7 @@ def ensure_session() -> None:
             """
             SELECT s.token_hash, s.csrf_token, s.user_id, s.created_at,
                    s.last_seen, s.expires_at,
-                   u.id AS uid, u.email, u.name, u.role, u.is_active,
+                   u.id AS uid, u.email, u.username, u.name, u.role, u.is_active,
                    CASE WHEN p.token_hash IS NOT NULL AND k.user_id = u.id THEN 1 ELSE 0 END AS passkey_verified
               FROM sessions s
               LEFT JOIN users u ON u.id = s.user_id
@@ -312,7 +341,8 @@ def create_session(user_id: int | None) -> tuple[str, dict]:
     g.user = None
     if user_id:
         row = db.query_one(
-            "SELECT id, email, name, role FROM users WHERE id = ?", (user_id,)
+            """SELECT id, CASE WHEN username IS NULL THEN email END AS email, username, name, role
+               FROM users WHERE id = ?""", (user_id,)
         )
         if row is not None:
             g.user = dict(row)
@@ -526,7 +556,7 @@ def audit(actor: dict | None, action: str, target: str = "", details: str = "") 
             (
                 now_ts(),
                 actor["id"] if actor else None,
-                actor["email"] if actor else "",
+                (actor.get("username") or actor.get("email") or "") if actor else "",
                 action[:80],
                 target[:200],
                 details[:1000],
@@ -927,7 +957,8 @@ def admin_denial():
         target = request.full_path.rstrip("?")
         return redirect(url_for("auth.login", next=safe_next(target)))
     if user.get("role") != "admin":
-        record_event("admin_access_denied", "warning", f"user={user.get('email')}", throttle=True)
+        login = user.get("username") or user.get("email")
+        record_event("admin_access_denied", "warning", f"user={login}", throttle=True)
         if request.path.startswith("/api/"):
             return jsonify({"error": {"code": "forbidden", "message": "Недостаточно прав"}}), 403
         return render_template("errors/403.html"), 403

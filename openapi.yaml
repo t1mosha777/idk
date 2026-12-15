@@ -85,7 +85,11 @@ components:
         email:
           type: string
           format: email
+          nullable: true
           example: anna@example.com
+        username:
+          type: string
+          nullable: true
         name:
           type: string
           example: Анна Соколова
@@ -179,6 +183,10 @@ components:
           type: string
         email:
           type: string
+          description: Email существующего аккаунта или пустая строка.
+        username:
+          type: string
+          description: Имя пользователя в административном списке заявок.
         phone:
           type: string
         seats:
@@ -212,8 +220,17 @@ components:
 
     LoginRequest:
       type: object
-      required: [email, password, pow_token]
+      required: [password, pow_token]
+      anyOf:
+        - required: [login]
+        - required: [email]
+        - required: [username]
       properties:
+        login:
+          type: string
+          description: Имя пользователя или email существующего аккаунта.
+        username:
+          type: string
         email:
           type: string
           format: email
@@ -226,15 +243,15 @@ components:
 
     RegisterRequest:
       type: object
-      required: [name, email, password, pow_token]
+      required: [name, username, password, pow_token]
       properties:
         name:
           type: string
           minLength: 2
           maxLength: 80
-        email:
+        username:
           type: string
-          format: email
+          pattern: '^[a-zA-Z0-9][a-zA-Z0-9_-]{2,31}$'
         password:
           type: string
           format: password
@@ -388,12 +405,7 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
-    MailUnavailable:
-      description: Отправка письма временно недоступна.
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
+
     TooManyRequests:
       description: Превышено ограничение частоты запросов.
       content:
@@ -471,19 +483,6 @@ paths:
             schema:
               $ref: '#/components/schemas/RegisterRequest'
       responses:
-        '202':
-          description: В публичном профиле нужно подтвердить адрес кодом из письма.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [status]
-                properties:
-                  status:
-                    type: string
-                    enum: [verification_pending]
-        '503':
-          $ref: '#/components/responses/MailUnavailable'
         '201':
           description: Аккаунт создан, сессия перевыпущена.
           content:
@@ -501,47 +500,10 @@ paths:
         '429':
           $ref: '#/components/responses/TooManyRequests'
 
-  /api/auth/verify-email:
-    post:
-      tags: [Auth]
-      summary: Завершить регистрацию в публичном профиле
-      description: Отправьте код из письма в той же сессии, в которой начали регистрацию.
-      security:
-        - sessionCookie: []
-          csrfHeader: []
-      parameters:
-        - $ref: '#/components/parameters/CsrfHeader'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [code]
-              properties:
-                code:
-                  type: string
-                  pattern: '^[0-9]{8}$'
-      responses:
-        '201':
-          description: Аккаунт создан. Ответ содержит user и новый csrf_token.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AuthResult'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '415':
-          $ref: '#/components/responses/UnsupportedMediaType'
-
   /api/auth/login:
     post:
       tags: [Auth]
-      summary: Вход по e-mail и паролю
+      summary: Вход по имени пользователя или email и паролю
       security:
         - sessionCookie: []
           csrfHeader: []
@@ -563,7 +525,7 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
-          description: Неверный e-mail или пароль.
+          description: Неверный логин или пароль.
           content:
             application/json:
               schema:

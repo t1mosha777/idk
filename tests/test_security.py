@@ -10,13 +10,11 @@ import hashlib
 import json
 import re
 import secrets
-import smtplib
 import sqlite3
 import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
 from unittest.mock import patch
 from flask import g
 import cbor2
@@ -34,8 +32,6 @@ os.environ["POW_DIFFICULTY"] = "2"
 
 import config  # noqa: E402
 import db  # noqa: E402
-import mail_outbox  # noqa: E402
-import send_verification_mail  # noqa: E402
 import security  # noqa: E402
 import services  # noqa: E402
 from app import app, create_app  # noqa: E402
@@ -235,7 +231,7 @@ class SecurityTestCase(unittest.TestCase):
                 "form_token": security.make_form_token(),
                 "pow_token": self.pow_token(),
                 "name": "Cookie Тест",
-                "email": "cookie@test.local",
+                "username": "cookie_test",
                 "password": USER_PASSWORD,
                 "password2": USER_PASSWORD,
                 "website": "",
@@ -339,7 +335,7 @@ class SecurityTestCase(unittest.TestCase):
                 "form_token": security.make_form_token(),
                 "pow_token": self.pow_token(),
                 "name": "Новый посетитель",
-                "email": "new@test.local",
+                "username": "new_visitor",
                 "password": USER_PASSWORD,
                 "password2": USER_PASSWORD,
                 "website": "",
@@ -358,7 +354,7 @@ class SecurityTestCase(unittest.TestCase):
             self.assertGreater(user["locked_until"], int(time.time()))
         response = self.login()
         self.assertEqual(response.status_code, 200)
-        self.assertIn("Неверный e-mail или пароль.", response.get_data(as_text=True))
+        self.assertIn("Неверный логин или пароль.", response.get_data(as_text=True))
         self.assertFalse(self.client.get("/api/session").get_json()["authenticated"])
 
     def test_promoting_user_revokes_previous_session(self) -> None:
@@ -504,7 +500,7 @@ class SecurityTestCase(unittest.TestCase):
             },
         )
         self.assertEqual(response.status_code, 200)
-        self.assertIn("Неверный e-mail или пароль", response.get_data(as_text=True))
+        self.assertIn("Неверный логин или пароль", response.get_data(as_text=True))
         with app.app_context():
             event = db.query_one(
                 "SELECT * FROM security_events WHERE kind = 'honeypot_login' ORDER BY id DESC"
@@ -705,7 +701,7 @@ class SecurityTestCase(unittest.TestCase):
         response = self.client.post(
             "/api/auth/register",
             json={
-                "name": "API посетитель", "email": "registration-api@test.local",
+                "name": "API посетитель", "username": "registration_api",
                 "password": USER_PASSWORD, "pow_token": self.pow_token(),
             },
             headers={"X-CSRF-Token": self.csrf()},
@@ -713,49 +709,47 @@ class SecurityTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.get_json()["user"]["role"], "user")
 
-    def test_public_registration_creates_account_only_after_email_code(self) -> None:
-        body = {
-            "name": "Проверка почты", "email": "verified@test.local",
-            "password": USER_PASSWORD, "pow_token": self.pow_token(action="register"),
-        }
-        token = self.csrf()
-        headers = {"X-CSRF-Token": token}
+    def test_public_username_registration_and_both_login_types(self) -> None:
+        username = "Public_Visitor"
         with patch.object(config, "PUBLIC_DEPLOYMENT", True):
-            response = self.client.post("/api/auth/register", json=body, headers=headers)
-            self.assertEqual(response.status_code, 202)
-            with app.app_context():
-                self.assertIsNone(db.query_one("SELECT id FROM users WHERE email = ?", (body["email"],)))
-                digest = db.query_one("SELECT code FROM email_verifications WHERE email = ?", (body["email"],))["code"]
-            with closing(mail_outbox.connect()) as outbox:
-                code = outbox.execute("SELECT code FROM outbox WHERE recipient = ?", (body["email"],)).fetchone()["code"]
-            self.assertNotEqual(digest, code)
+            def register(value):
+                return self.client.post(
+                    "/api/auth/register",
+                    json={"name": "Посетитель", "username": value, "password": USER_PASSWORD,
+                          "pow_token": self.pow_token(action="register")},
+                    headers={"X-CSRF-Token": self.csrf()},
+                )
+
+            self.assertEqual(register("someone@example.test").status_code, 400)
+            self.assertEqual(register("К").status_code, 400)
+            created = register(username)
+            self.assertEqual(created.status_code, 201)
+            user = created.get_json()["user"]
+            self.assertEqual(user["username"], username.lower())
+            self.assertIsNone(user["email"])
+            self.assertEqual(register(username.lower()).status_code, 409)
             other = app.test_client()
             other.environ_base["REMOTE_ADDR"] = "198.51.100.101"
-            refused = other.post("/api/auth/verify-email", json={"code": code},
-                                 headers={"X-CSRF-Token": self.csrf(other)})
-            self.assertEqual(refused.status_code, 400)
-            verified = self.client.post("/api/auth/verify-email", json={"code": code}, headers=headers)
-            self.assertEqual(verified.status_code, 201)
-            self.assertEqual(verified.get_json()["user"]["email"], body["email"])
+            sign_in = other.post(
+                "/api/auth/login", json={"login": username.upper(), "password": USER_PASSWORD,
+                                        "pow_token": self.pow_token(other, action="login")},
+                headers={"X-CSRF-Token": self.csrf(other)},
+            )
+            self.assertEqual(sign_in.status_code, 200)
+            self.assertEqual(sign_in.get_json()["user"]["id"], user["id"])
+            self.assertEqual(self.login(client=app.test_client()).status_code, 302)
+            self.assertEqual(self.client.get("/verify-email").status_code, 404)
 
-    def test_mail_queue_advances_past_smtp_failures(self) -> None:
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"MAIL_QUEUE_DIR": directory}):
-            with closing(mail_outbox.connect()) as connection:
-                mail_outbox.enqueue(connection, "permanent", "blocked@example.test", "01010101", 100, 1000)
-                mail_outbox.enqueue(connection, "temporary", "retry@example.test", "02020202", 100, 1000)
-                mail_outbox.enqueue(connection, "next", "ok@example.test", "03030303", 100, 1000)
-                deliver = unittest.mock.Mock(side_effect=[
-                    smtplib.SMTPRecipientsRefused({"blocked@example.test": (550, b"Rejected")}),
-                    TimeoutError(),
-                    None,
-                    None,
-                ])
-                for _ in range(3):
-                    self.assertTrue(send_verification_mail.send_next(connection, deliver, 100))
-                self.assertFalse(send_verification_mail.send_next(connection, deliver, 129))
-                self.assertEqual(connection.execute("SELECT id FROM outbox").fetchone()["id"], "temporary")
-                self.assertTrue(send_verification_mail.send_next(connection, deliver, 130))
-                self.assertIsNone(connection.execute("SELECT id FROM outbox").fetchone())
+    def test_registration_limit_is_shared_between_form_and_api(self) -> None:
+        token = self.csrf()
+        with patch.object(config, "PUBLIC_DEPLOYMENT", True):
+            for _ in range(6):
+                response = self.client.post("/register", data={"csrf_token": token})
+                self.assertEqual(response.status_code, 400)
+            response = self.client.post(
+                "/api/auth/register", json={}, headers={"X-CSRF-Token": token},
+            )
+            self.assertEqual(response.status_code, 429)
 
     def test_production_public_port_hides_admin_and_does_not_log_in_admin(self) -> None:
         with patch.object(config, "PUBLIC_DEPLOYMENT", True):

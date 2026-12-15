@@ -223,7 +223,7 @@ def create_registration(
                 event["id"],
                 user["id"],
                 visitor_name,
-                user["email"],
+                user["email"] or "",
                 phone,
                 seats,
                 comment,
@@ -284,20 +284,22 @@ def list_registrations(
     event_id = event_id or None
     rows = db.query(
         """
-        SELECT r.*, e.title AS event_title, e.slug AS event_slug, e.starts_at
+        SELECT r.*, u.username, e.title AS event_title, e.slug AS event_slug, e.starts_at
           FROM registrations r
           JOIN events e ON e.id = r.event_id
+          LEFT JOIN users u ON u.id = r.user_id
          WHERE (? IS NULL OR r.status = ?)
            AND (? IS NULL OR r.event_id = ?)
            AND (? IS NULL OR LOWER(r.visitor_name) LIKE LOWER(?) ESCAPE '\\'
-                OR LOWER(r.email) LIKE LOWER(?) ESCAPE '\\' OR r.phone LIKE ? ESCAPE '\\'
+                OR LOWER(r.email) LIKE LOWER(?) ESCAPE '\\' OR u.username LIKE LOWER(?) ESCAPE '\\'
+                OR r.phone LIKE ? ESCAPE '\\'
                 OR LOWER(e.title) LIKE LOWER(?) ESCAPE '\\')
          ORDER BY
            CASE r.status WHEN 'new' THEN 0 WHEN 'confirmed' THEN 1 ELSE 2 END,
            r.created_at DESC
          LIMIT ? OFFSET ?
         """,
-        (status, status, event_id, event_id, search, search, search, search, search,
+        (status, status, event_id, event_id, search, search, search, search, search, search,
          max(1, min(limit, 500)), max(0, offset)),
     )
     return [dict(row) for row in rows]
@@ -430,7 +432,7 @@ def bans_list() -> list[dict]:
 
 def locked_users() -> list[dict]:
     rows = db.query(
-        "SELECT id, email, name, failed_logins, locked_until FROM users WHERE locked_until > ? ORDER BY locked_until DESC",
+        "SELECT id, email, username, name, failed_logins, locked_until FROM users WHERE locked_until > ? ORDER BY locked_until DESC",
         (int(time.time()),),
     )
     return [dict(row) for row in rows]

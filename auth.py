@@ -1,8 +1,6 @@
 """Аутентификация: вход, регистрация и выход."""
 from __future__ import annotations
 
-import time
-
 from flask import (
     Blueprint,
     flash,
@@ -13,9 +11,7 @@ from flask import (
     url_for,
 )
 
-import db
 import config
-import email_verification
 import security
 from admin_passkey import setup_open
 
@@ -62,7 +58,7 @@ def admin_login():
 def login_post():
     form = request.form
     ip = security.client_ip()
-    email = security.normalize_email(form.get("email"))
+    login = security.normalize_login(form.get("login") or form.get("email") or form.get("username"))
     password = form.get("password") or ""
     next_url = security.decode_next(form.get("next"))
 
@@ -75,10 +71,10 @@ def login_post():
         security.record_event("honeypot_login", "critical", f"field={honey}", ip=ip)
         return _render_auth(
             next_url=next_url,
-            login_error="Неверный e-mail или пароль.",
+            login_error="Неверный логин или пароль.",
         )
 
-    if security.login_rate_limited(ip, email):
+    if security.login_rate_limited(ip, login):
         return render_template("errors/429.html"), 429
 
     form_state = security.check_form_token(form.get("form_token"))
@@ -98,10 +94,10 @@ def login_post():
             login_error="Проверка браузера не пройдена. Обновите страницу и повторите попытку.",
         ), 400
 
-    if not security.authenticate(email, password, "web"):
+    if not security.authenticate(login, password, "web"):
         return _render_auth(
             next_url=next_url,
-            login_error="Неверный e-mail или пароль.",
+            login_error="Неверный логин или пароль.",
         )
 
     target = next_url or _login_redirect(g.user)
@@ -113,7 +109,7 @@ def register_post():
     form = request.form
     ip = security.client_ip()
     name = security.clean_text(form.get("name"), limit=80)
-    email = security.normalize_email(form.get("email"))
+    username = security.normalize_username(form.get("username"))
     password = form.get("password") or ""
     password2 = form.get("password2") or ""
     error: str | None = None
@@ -125,7 +121,7 @@ def register_post():
         security.add_score(ip, 50, f"honeypot register: {honey}")
         security.record_event("honeypot_register", "critical", f"field={honey}", ip=ip)
         # Бот видит правдоподобный «успех», но ничего не создаётся.
-        flash("Регистрация принята. Проверьте почту для подтверждения.", "success")
+        flash("Регистрация принята.", "success")
         return redirect(url_for("auth.login"))
 
     if security.rate_limit_exceeded(f"register:ip:{ip}", 6, 3600):
@@ -150,61 +146,22 @@ def register_post():
 
     if len(name) < 2:
         error = "Укажите имя (не короче 2 символов)."
-    elif not security.validate_email(email):
-        error = "Укажите корректный e-mail."
+    elif not username:
+        error = "Имя пользователя должно содержать от 3 до 32 латинских букв, цифр, дефисов или подчёркиваний и начинаться с буквы или цифры."
     elif password != password2:
         error = "Пароли не совпадают."
     else:
         error = security.validate_password(password)
 
-    if error is None and not config.PUBLIC_DEPLOYMENT and db.query_one("SELECT id FROM users WHERE email = ?", (email,)):
-        error = "Не удалось создать аккаунт. Возможно, e-mail уже используется — попробуйте войти."
-
     if error is not None:
-        return _render_auth(
-            active_panel="register",
-            register_error=error,
-        ), 400
+        return _render_auth(active_panel="register", register_error=error), 400
 
-    if config.PUBLIC_DEPLOYMENT:
-        if not email_verification.begin(email, name, password):
-            return _render_auth(
-                active_panel="register", register_error="Отправка письма временно недоступна.",
-            ), 503
-        return redirect(url_for("auth.verify_email"))
-
-    now = int(time.time())
-    try:
-        user = db.query_one(
-            """
-            INSERT INTO users (email, name, password_hash, role, is_active, failed_logins,
-                               locked_until, created_at)
-            VALUES (?, ?, ?, 'user', 1, 0, 0, ?)
-            RETURNING id
-            """,
-            (email, name, security.hash_password(password), now),
-        )
-    except db.INTEGRITY_ERRORS:
+    if not security.register_visitor(username, name, password):
         return _render_auth(
-            active_panel="register",
-            register_error="Не удалось создать аккаунт. Попробуйте войти или использовать другой e-mail.",
+            active_panel="register", register_error="Это имя пользователя уже занято.",
         ), 409
-    user_id = int(user["id"])
-    security.rotate_session(user_id)
-    security.audit(g.user, "register", f"user={user_id}", email)
     flash("Аккаунт создан. Добро пожаловать!", "success")
     return redirect(url_for("public.cabinet"))
-
-
-@auth_bp.route("/verify-email", methods=["GET", "POST"])
-def verify_email():
-    if not config.PUBLIC_DEPLOYMENT:
-        return redirect(url_for("auth.login"))
-    if request.method == "POST":
-        if email_verification.confirm(request.form.get("code", "")):
-            return redirect(url_for("public.cabinet"))
-        return render_template("verify_email.html", invalid=True), 400
-    return render_template("verify_email.html")
 
 
 @auth_bp.post("/logout")

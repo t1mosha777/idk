@@ -19,9 +19,9 @@
           {% include "_honeypot.html" %}
 
           <div class="field">
-            <label for="login-email">E-mail</label>
-            <input type="email" id="login-email" name="email" maxlength="254"
-                   required autocomplete="email" inputmode="email">
+            <label for="login-id">Имя пользователя или email</label>
+            <input type="text" id="login-id" name="login" maxlength="254"
+                   required autocomplete="username" autocapitalize="none" spellcheck="false">
           </div>
           <div class="field">
             <label for="login-password">Пароль</label>
@@ -51,8 +51,11 @@
             <input type="text" id="register-name" name="name" maxlength="80" required autocomplete="name">
           </div>
           <div class="field">
-            <label for="register-email">E-mail</label>
-            <input type="email" id="register-email" name="email" maxlength="254" required autocomplete="email" inputmode="email">
+            <label for="register-username">Имя пользователя</label>
+            <input type="text" id="register-username" name="username" minlength="3" maxlength="32"
+                   pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{2,31}" aria-describedby="username-hint"
+                   required autocomplete="username" autocapitalize="none" spellcheck="false">
+            <small id="username-hint">3–32 символа. Латинские буквы, цифры, дефис и подчёркивание.</small>
           </div>
           <div class="field">
             <label for="register-password">Пароль</label>
