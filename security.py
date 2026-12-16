@@ -152,11 +152,20 @@ def register_visitor(username: str, name: str, password: str) -> bool:
         audit(g.user, "register", f"user={user['id']}")
         return True
 
-def login_rate_limited(ip: str, email: str) -> bool:
-    scope = "admin" if config.PUBLIC_DEPLOYMENT and admin_channel() else "login"
-    return rate_limit_exceeded(f"{scope}:ip:{ip}", 15, 60) or rate_limit_exceeded(
-        f"{scope}:email:{email or '-'}", 8, 300
-    )
+def _login_scope() -> str:
+    return "admin" if config.PUBLIC_DEPLOYMENT and admin_channel() else "login"
+
+
+def _login_failure_key(ip: str, login: str) -> str:
+    return f"{_login_scope()}:failure:{ip}:{login}"
+
+
+def login_ip_limited(ip: str) -> bool:
+    return rate_limit_exceeded(f"{_login_scope()}:ip:{ip}", 15, 60)
+
+
+def login_failures_limited(ip: str, login: str) -> bool:
+    return rate_limit_exceeded(_login_failure_key(ip, login), 8, 300, consume=False)
 
 
 def admin_channel() -> bool:
@@ -205,23 +214,17 @@ def authenticate(login: str, password: str, channel: str) -> bool:
                 )
                 rotate_session(current["id"])
                 success, reason = True, "ok"
-            elif not config.PUBLIC_DEPLOYMENT:
-                fails = current["failed_logins"] + 1
-                locked_until = 0
-                if fails >= 5:
-                    fails, locked_until = 0, now + 900
-                    record_event("account_locked", "warning", f"Блокировка аккаунта {login}")
-                db.execute(
-                    "UPDATE users SET failed_logins = ?, locked_until = ? WHERE id = ?",
-                    (fails, locked_until, current["id"]),
-                )
         db.execute(
             "INSERT INTO login_attempts (ts, ip, email, success, reason) VALUES (?, ?, ?, ?, ?)",
             (now, ip, login or "-", int(success), reason),
         )
     if success:
+        with _rate_lock:
+            _rate_hits.pop(_login_failure_key(ip, login), None)
         audit(g.user, "login", channel)
     else:
+        if not password_ok:
+            rate_limit(_login_failure_key(ip, login), 8, 300)
         add_score(ip, 4, "failed_login")
     return success
 
@@ -575,17 +578,19 @@ _rate_hits: dict[str, deque[float]] = {}
 _rate_next_cleanup = 0.0
 
 
-def rate_limit(key: str, limit: int, window: int) -> bool:
+def rate_limit(key: str, limit: int, window: int, *, consume: bool = True) -> bool:
     """True — запрос разрешён, False — лимит превышен."""
     global _rate_next_cleanup
     now = time.monotonic()
     with _rate_lock:
         if now >= _rate_next_cleanup:
-            for stale_key in [key for key, hits in _rate_hits.items() if hits[-1] <= now - 3600]:
+            for stale_key in [key for key, hits in _rate_hits.items() if not hits or hits[-1] <= now - 3600]:
                 del _rate_hits[stale_key]
             _rate_next_cleanup = now + 60
         hits = _rate_hits.get(key)
         if hits is None:
+            if not consume:
+                return True
             if len(_rate_hits) >= 20000:
                 return False
             hits = deque()
@@ -594,12 +599,15 @@ def rate_limit(key: str, limit: int, window: int) -> bool:
             hits.popleft()
         if len(hits) >= limit:
             return False
-        hits.append(now)
+        if consume:
+            hits.append(now)
         return True
 
 
-def rate_limit_exceeded(key: str, limit: int, window: int, *, kind: str = "rate_limit") -> bool:
-    if rate_limit(key, limit, window):
+def rate_limit_exceeded(
+    key: str, limit: int, window: int, *, kind: str = "rate_limit", consume: bool = True,
+) -> bool:
+    if rate_limit(key, limit, window, consume=consume):
         return False
     record_event(kind, "warning", f"Превышен лимит {limit}/{window}s", throttle=True)
     add_score(client_ip(), 15, f"rate limit: {kind}")
@@ -823,7 +831,8 @@ def inspect_request(ip: str) -> tuple[bool, str] | None:
         record_event("canary_triggered", "critical", "Использован приманка-токен", ip=ip)
         return True, "canary"
 
-    probe = f"{decoded_path} {decoded_query}"
+    # The event listing never reads query parameters.
+    probe = decoded_path if request.endpoint == "public.events" else f"{decoded_path} {decoded_query}"
     label = None
     if SQLI_RE.search(probe):
         label = "sql_injection_probe"

@@ -138,9 +138,15 @@ def _generate_password() -> str:
             return candidate
 
 
+def _require_password_output_terminal() -> None:
+    if not sys.stdout.isatty():
+        sys.exit("Запустите команду в терминале без перенаправления вывода: команда показывает пароли.")
+
+
 def seed() -> None:
     if config.PUBLIC_DEPLOYMENT:
         sys.exit("Команда seed доступна только в локальном режиме.")
+    _require_password_output_terminal()
     now = int(time.time())
 
     admin_email = config.ADMIN_EMAIL.strip().lower()
@@ -335,6 +341,7 @@ def stats() -> None:
 def reset_demo_passwords() -> None:
     if config.PUBLIC_DEPLOYMENT:
         sys.exit("Команда доступна только в локальном режиме.")
+    _require_password_output_terminal()
     credentials = []
     with db.transaction():
         for email in config.DEMO_EMAILS:

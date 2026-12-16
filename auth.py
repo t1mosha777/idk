@@ -74,7 +74,7 @@ def login_post():
             login_error="Неверный логин или пароль.",
         )
 
-    if security.login_rate_limited(ip, login):
+    if security.login_ip_limited(ip):
         return render_template("errors/429.html"), 429
 
     form_state = security.check_form_token(form.get("form_token"))
@@ -94,6 +94,8 @@ def login_post():
             login_error="Проверка браузера не пройдена. Обновите страницу и повторите попытку.",
         ), 400
 
+    if security.login_failures_limited(ip, login):
+        return render_template("errors/429.html"), 429
     if not security.authenticate(login, password, "web"):
         return _render_auth(
             next_url=next_url,

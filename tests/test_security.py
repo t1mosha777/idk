@@ -35,7 +35,7 @@ import db  # noqa: E402
 import security  # noqa: E402
 import services  # noqa: E402
 from app import app, create_app  # noqa: E402
-from manage import create_admin, reset_demo_passwords  # noqa: E402
+from manage import create_admin, reset_demo_passwords, seed  # noqa: E402
 
 
 ADMIN_EMAIL = "admin@test.local"
@@ -345,17 +345,32 @@ class SecurityTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(self.client.get("/cabinet").status_code, 200)
 
-    def test_five_failed_logins_lock_account(self) -> None:
-        for _ in range(5):
-            response = self.login(password=INVALID_PASSWORD)
-            self.assertEqual(response.status_code, 200)
-        with app.app_context():
-            user = db.query_one("SELECT locked_until FROM users WHERE email = ?", (USER_EMAIL,))
-            self.assertGreater(user["locked_until"], int(time.time()))
-        response = self.login()
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("Неверный логин или пароль.", response.get_data(as_text=True))
-        self.assertFalse(self.client.get("/api/session").get_json()["authenticated"])
+    def test_failed_logins_limit_only_the_source_and_are_shared_with_api(self) -> None:
+        with patch.object(config, "PUBLIC_DEPLOYMENT", True):
+            for _ in range(8):
+                response = self.login(password=INVALID_PASSWORD)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("Неверный логин или пароль.", response.get_data(as_text=True))
+
+            response = self.client.post(
+                "/api/auth/login",
+                json={
+                    "email": USER_EMAIL,
+                    "password": INVALID_PASSWORD,
+                    "pow_token": self.pow_token(action="login"),
+                },
+                headers={"X-CSRF-Token": self.csrf()},
+            )
+            self.assertEqual(response.status_code, 429)
+
+            other_client = app.test_client()
+            other_client.environ_base["REMOTE_ADDR"] = "198.51.100.96"
+            self.assertEqual(self.login(client=other_client).status_code, 302)
+
+    def test_successful_logins_only_count_toward_the_ip_limit(self) -> None:
+        for _ in range(15):
+            self.assertEqual(self.login().status_code, 302)
+        self.assertEqual(self.login().status_code, 429)
 
     def test_promoting_user_revokes_previous_session(self) -> None:
         email = "promote@test.local"
@@ -462,6 +477,12 @@ class SecurityTestCase(unittest.TestCase):
         self.assertTrue(all("OperationalError" in message for message in logged.output))
         self.assertTrue(all("private diagnostic detail" not in message for message in logged.output))
 
+    def test_demo_credentials_commands_require_a_terminal(self) -> None:
+        with patch("sys.stdout.isatty", return_value=False), patch.object(config, "PUBLIC_DEPLOYMENT", False):
+            for command in (seed, reset_demo_passwords):
+                with self.subTest(command=command.__name__), self.assertRaisesRegex(SystemExit, "терминале"):
+                    command()
+
     def test_demo_password_reset_revokes_sessions_and_keeps_other_accounts(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(config, "DATABASE_PATH", os.path.join(directory, "test.db")), app.app_context():
@@ -474,7 +495,7 @@ class SecurityTestCase(unittest.TestCase):
                     "VALUES (?, ?, ?, 1, 1, 2)",
                     ("demo-session", user_id, "csrf"),
                 )
-                with patch("builtins.print") as output:
+                with patch("sys.stdout.isatty", return_value=True), patch("builtins.print") as output:
                     reset_demo_passwords()
                 new_password = output.call_args.args[0].removeprefix(demo_email + ": ")
                 demo = db.query_one("SELECT password_hash FROM users WHERE id = ?", (user_id,))
@@ -520,16 +541,17 @@ class SecurityTestCase(unittest.TestCase):
             self.assertIsNotNone(ban)
             self.assertGreater(ban["banned_until"], int(time.time()))
 
-    def test_sql_injection_probe_is_blocked_and_banned(self) -> None:
+    def test_event_listing_ignores_unused_query_parameters(self) -> None:
         self.set_ip("198.51.100.63")
         response = self.client.get("/events?q='%20OR%201=1")
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(self.client.get("/events").status_code, 403)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.client.get("/events").status_code, 200)
         with app.app_context():
             event = db.query_one(
-                "SELECT * FROM security_events WHERE kind = 'sql_injection_probe' ORDER BY id DESC"
+                "SELECT 1 FROM security_events WHERE kind = 'sql_injection_probe' AND ip = ?",
+                ("198.51.100.63",),
             )
-            self.assertIsNotNone(event)
+            self.assertIsNone(event)
 
     def test_canary_token_triggers_ban(self) -> None:
         self.set_ip("198.51.100.64")

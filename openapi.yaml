@@ -14,8 +14,13 @@ info:
     1. `GET /api/session` — получить cookie и `csrf_token`.
     2. `GET /api/pow` с параметром `action` (`login`, `register` или `booking`) —
        получить задание и отправить решение в `pow_token` для того же действия.
-    3. Изменяющие запросы — с заголовком `X-CSRF-Token` из `/api/session`
-       (после входа токен меняется, его нужно перечитать).
+    3. Изменяющие запросы отправляются с cookie текущей сессии и заголовком
+       `X-CSRF-Token`. После входа или регистрации сохраните новую cookie
+       и используйте `csrf_token` из ответа или из нового `GET /api/session`.
+    4. Для проверки заявок получите slug события через `GET /api/events`,
+       отправьте `POST /api/registrations` и проверьте результат через
+       `GET /api/registrations`. Административные маршруты заявок и журнала
+       требуют сессию администратора.
   contact:
     name: Команда «Вектор»
     email: hello@vector.example
@@ -436,6 +441,7 @@ paths:
     get:
       tags: [Auth]
       summary: Текущая сессия и CSRF-токен
+      description: Для гостя поле `user` равно null. Персональные поля относятся к владельцу сессии.
       security: []
       responses:
         '200':
@@ -504,6 +510,7 @@ paths:
     post:
       tags: [Auth]
       summary: Вход по имени пользователя или email и паролю
+      description: Передайте имя пользователя либо email существующего аккаунта в поле `login` и решение задания PoW для действия login.
       security:
         - sessionCookie: []
           csrfHeader: []
@@ -562,6 +569,7 @@ paths:
     get:
       tags: [Events]
       summary: Список опубликованных событий
+      description: Числовой лимит приводится к диапазону от 1 до 200. При нечисловом значении применяется 50.
       security: []
       parameters:
         - name: limit

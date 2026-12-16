@@ -148,12 +148,14 @@ def login():
     login = security.normalize_login(body.get("login") or body.get("email") or body.get("username"))
     password = body.get("password", "")
 
-    if security.login_rate_limited(ip, login):
+    if security.login_ip_limited(ip):
         return error("rate_limited", "Слишком много попыток. Повторите позже.", 429)
 
     pow_error = verify_pow(body, "login")
     if pow_error is not None:
         return pow_error
+    if security.login_failures_limited(ip, login):
+        return error("rate_limited", "Слишком много попыток. Повторите позже.", 429)
     if not security.authenticate(login, password, "api"):
         return error("invalid_credentials", "Неверный логин или пароль.", 401)
 

@@ -15,6 +15,19 @@ data/
 *.sqlite
 *.sqlite3
 
+# Локальные выгрузки и отчёты
+/artifacts/
+/reports/
+*.dump
+dump*.sql
+backup*.sql
+pg_dump*.sql
+*.dump.sql
+*.backup.sql
+*.har
+zap-report*.html
+security-report*.html
+
 # Секреты и локальные настройки
 .env
 .env.*
