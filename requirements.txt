@@ -7,3 +7,4 @@ MarkupSafe==3.0.4
 Werkzeug==3.1.9
 psycopg[binary]==3.3.10
 webauthn==3.0.1
+cryptography==51.0.1

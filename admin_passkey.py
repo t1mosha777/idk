@@ -29,6 +29,7 @@ from webauthn.helpers.structs import (
 
 import config
 import db
+import privacy
 import security
 
 
@@ -44,8 +45,8 @@ def _admin():
     return db.query_one(
         """SELECT u.id, u.is_active, p.credential_id, p.public_key, p.sign_count, p.rp_id
            FROM users u LEFT JOIN admin_passkeys p ON p.user_id = u.id
-           WHERE u.email = ? AND u.role = 'admin'""",
-        (security.normalize_email(config.ADMIN_EMAIL),),
+           WHERE u.email_lookup = ? AND u.role = 'admin'""",
+        (privacy.lookup("email", security.normalize_email(config.ADMIN_EMAIL)),),
     )
 
 

@@ -2,15 +2,19 @@
 from __future__ import annotations
 
 import sqlite3
+import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 from flask import g
 import psycopg
 from psycopg.rows import dict_row
+from cryptography.exceptions import InvalidTag
 
 import config
+import privacy
 
 
 MAX_ID = 2**63 - 1
@@ -197,18 +201,104 @@ def close_db(_exc: BaseException | None = None) -> None:
         connection.close()
 
 
+def _execute(connection, sql: str, params: Sequence[Any] = ()):
+    if isinstance(connection, sqlite3.Connection):
+        return connection.execute(sql, params)
+    return connection.execute(sql.replace("?", "%s"), params or None)
+
+
+def _backup_before_encryption(connection) -> None:
+    source_path = Path(connection.execute("PRAGMA database_list").fetchone()["file"])
+    directory = source_path.parent / "backups"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        prefix=f"{source_path.stem}-before-encryption-", suffix=".db",
+        dir=directory, delete=False,
+    ) as file:
+        target = Path(file.name)
+    try:
+        with closing(sqlite3.connect(source_path)) as source, closing(sqlite3.connect(target)) as backup:
+            source.backup(backup)
+            if backup.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise RuntimeError("Резервная копия перед шифрованием не прошла проверку.")
+    except Exception:
+        target.unlink()
+        raise
+
+
+def _migrate_privacy(connection) -> bool:
+    sqlite = isinstance(connection, sqlite3.Connection)
+    def run(sql, params=()):
+        return _execute(connection, sql, params)
+
+    run("CREATE TABLE IF NOT EXISTS privacy_metadata (id INTEGER PRIMARY KEY, key_check TEXT NOT NULL, scrubbed INTEGER NOT NULL)")
+    marker = run("SELECT key_check, scrubbed FROM privacy_metadata WHERE id = 1").fetchone()
+    if marker:
+        try:
+            valid = privacy.decrypt(marker["key_check"]) == "vector-personal-data"
+        except (InvalidTag, ValueError):
+            valid = False
+        if not valid:
+            raise RuntimeError("Неверный ключ шифрования персональных данных.")
+        return not marker["scrubbed"]
+
+    check = privacy.encrypt("vector-personal-data")
+    if sqlite:
+        columns = {row["name"] for row in run("PRAGMA table_info(users)")}
+        if "email_lookup" not in columns:
+            run("ALTER TABLE users ADD COLUMN email_lookup TEXT")
+        if "username_lookup" not in columns:
+            run("ALTER TABLE users ADD COLUMN username_lookup TEXT")
+    else:
+        run("ALTER TABLE users ADD COLUMN IF NOT EXISTS email_lookup TEXT")
+        run("ALTER TABLE users ADD COLUMN IF NOT EXISTS username_lookup TEXT")
+
+    existing = any(run(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table in privacy.FIELDS)
+    if sqlite and existing:
+        _backup_before_encryption(connection)
+
+    for table, fields in privacy.FIELDS.items():
+        identifier = {"sessions": "token_hash", "bans": "ip"}.get(table, "id")
+        rows = run(f"SELECT {identifier}, {', '.join(c for c in fields if c != identifier)} FROM {table}").fetchall()
+        for row in rows:
+            values = [
+                privacy.encrypt_ip(row[field]) if field == "ip" and table in {"security_events", "bans"}
+                else privacy.encrypt(row[field]) for field in fields
+            ]
+            columns = list(fields)
+            if table == "users":
+                columns += ["email_lookup", "username_lookup"]
+                values += [privacy.lookup("email", row["email"]), privacy.lookup("username", row["username"])]
+            assignments = ", ".join(f"{column} = ?" for column in columns)
+            run(f"UPDATE {table} SET {assignments} WHERE {identifier} = ?", (*values, row[identifier]))
+
+    run("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lookup ON users(email_lookup)")
+    run("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lookup ON users(username_lookup)")
+    scrub_pending = sqlite and existing
+    run("INSERT INTO privacy_metadata (id, key_check, scrubbed) VALUES (1, ?, ?)",
+        (check, int(not scrub_pending)))
+    return scrub_pending
+
+
 def init_db(path: str | None = None) -> None:
     connection = connect(path)
     try:
         if isinstance(connection, sqlite3.Connection):
             connection.execute("PRAGMA journal_mode = WAL")
+            connection.execute("PRAGMA secure_delete = ON")
             connection.executescript(SCHEMA)
             connection.execute("BEGIN IMMEDIATE")
             columns = connection.execute("PRAGMA table_info(users)")
             if not any(row["name"] == "username" for row in columns):
                 connection.execute("ALTER TABLE users ADD COLUMN username TEXT")
             connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username)")
+            scrub_pending = _migrate_privacy(connection)
             connection.commit()
+            if scrub_pending:
+                connection.execute("VACUUM")
+                if connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                    raise RuntimeError("Не удалось очистить старый журнал SQLite; повторите запуск.")
+                connection.execute("UPDATE privacy_metadata SET scrubbed = 1 WHERE id = 1")
         else:
             postgres_schema = (
                 SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY")
@@ -222,23 +312,36 @@ def init_db(path: str | None = None) -> None:
                 connection.execute(postgres_schema)
                 connection.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT")
                 connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username)")
+                _migrate_privacy(connection)
     finally:
         connection.close()
 
 
 def query(sql: str, params: Sequence[Any] = ()):
-    return list(execute(sql, params).fetchall())
+    return [privacy.read_row(row) for row in execute(sql, params).fetchall()]
 
 
 def query_one(sql: str, params: Sequence[Any] = ()):
-    return execute(sql, params).fetchone()
+    return privacy.read_row(execute(sql, params).fetchone())
 
 
 def execute(sql: str, params: Sequence[Any] = ()):
-    connection = get_db()
-    if isinstance(connection, sqlite3.Connection):
-        return connection.execute(sql, params)
-    return connection.execute(sql.replace("?", "%s"), params or None)
+    return _execute(get_db(), sql, params)
+
+
+def create_user(email: str, name: str, password_hash: str, created_at: int, *,
+                username: str | None = None, role: str = "user"):
+    return query_one(
+        """
+        INSERT INTO users (email, username, name, email_lookup, username_lookup,
+                           password_hash, role, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(username_lookup) DO NOTHING RETURNING id
+        """,
+        (privacy.encrypt(email), privacy.encrypt(username), privacy.encrypt(name),
+         privacy.lookup("email", email), privacy.lookup("username", username),
+         password_hash, role, created_at),
+    )
 
 
 def executemany(sql: str, rows: Iterable[Sequence[Any]]) -> None:

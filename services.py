@@ -10,6 +10,7 @@ import time
 
 import config
 import db
+import privacy
 import security
 
 
@@ -159,8 +160,8 @@ def expire_reservations() -> None:
     if db.query_one("SELECT 1 FROM registrations WHERE status = 'new' AND updated_at <= ? LIMIT 1", (cutoff,)):
         db.execute(
             "UPDATE registrations SET status = 'cancelled', updated_at = ?, "
-            "admin_note = 'Срок резерва истёк.' WHERE status = 'new' AND updated_at <= ?",
-            (now, cutoff),
+            "admin_note = ? WHERE status = 'new' AND updated_at <= ?",
+            (now, privacy.encrypt("Срок резерва истёк."), cutoff),
         )
 
 
@@ -222,11 +223,11 @@ def create_registration(
             (
                 event["id"],
                 user["id"],
-                visitor_name,
-                user["email"] or "",
-                phone,
+                privacy.encrypt(visitor_name),
+                privacy.encrypt(user["email"] or ""),
+                privacy.encrypt(phone),
                 seats,
-                comment,
+                privacy.encrypt(comment),
                 now,
                 now,
             ),
@@ -355,7 +356,7 @@ def update_registration_status(
 
         db.execute(
             "UPDATE registrations SET status = ?, admin_note = ?, updated_at = ? WHERE id = ?",
-            (new_status, note, int(time.time()), registration_id),
+            (new_status, privacy.encrypt(note), int(time.time()), registration_id),
         )
         security.audit(
             admin,

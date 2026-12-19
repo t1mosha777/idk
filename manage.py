@@ -20,6 +20,7 @@ from contextlib import closing
 
 import config
 import db
+import privacy
 import security
 import services
 from app import app
@@ -152,20 +153,13 @@ def seed() -> None:
     admin_email = config.ADMIN_EMAIL.strip().lower()
     if not security.validate_email(admin_email):
         sys.exit("Ошибка: некорректный ADMIN_EMAIL.")
-    admin = db.query_one("SELECT role FROM users WHERE email = ?", (admin_email,))
+    admin = db.query_one("SELECT role FROM users WHERE email_lookup = ?", (privacy.lookup("email", admin_email),))
     if admin is None:
         supplied_password = os.environ.get("ADMIN_PASSWORD")
         admin_password = supplied_password or _generate_password()
         if password_error := security.validate_password(admin_password):
             sys.exit(f"Ошибка ADMIN_PASSWORD: {password_error}")
-        db.execute(
-            """
-            INSERT INTO users (email, name, password_hash, role, is_active,
-                               failed_logins, locked_until, created_at)
-            VALUES (?, ?, ?, 'admin', 1, 0, 0, ?)
-            """,
-            (admin_email, "Администратор", security.hash_password(admin_password), now),
-        )
+        db.create_user(admin_email, "Администратор", security.hash_password(admin_password), now, role="admin")
         print("[+] Создан администратор.")
         print(f"    E-mail:  {admin_email}")
         if not supplied_password:
@@ -178,22 +172,9 @@ def seed() -> None:
         sys.exit("ADMIN_EMAIL занят посетителем. Выберите другой адрес администратора.")
 
     for user in USERS:
-        if db.query_one("SELECT id FROM users WHERE email = ?", (user["email"],)) is None:
+        if db.query_one("SELECT id FROM users WHERE email_lookup = ?", (privacy.lookup("email", user["email"]),)) is None:
             demo_password = _generate_password()
-            db.execute(
-                """
-                INSERT INTO users (email, name, password_hash, role, is_active,
-                                   failed_logins, locked_until, created_at)
-                VALUES (?, ?, ?, ?, 1, 0, 0, ?)
-                """,
-                (
-                    user["email"],
-                    user["name"],
-                    security.hash_password(demo_password),
-                    user["role"],
-                    now,
-                ),
-            )
+            db.create_user(user["email"], user["name"], security.hash_password(demo_password), now, role=user["role"])
             print(f"[+] Тестовый посетитель: {user['email']} / {demo_password}")
 
     existing_events = db.query_one("SELECT COUNT(*) AS count FROM events")["count"]
@@ -206,8 +187,8 @@ def seed() -> None:
 
     registrations_count = db.query_one("SELECT COUNT(*) AS count FROM registrations")["count"]
     if registrations_count == 0:
-        anna = db.query_one("SELECT id, email FROM users WHERE email = 'anna@example.com'")
-        maksim = db.query_one("SELECT id, email FROM users WHERE email = 'maksim@example.com'")
+        anna = db.query_one("SELECT id, email FROM users WHERE email_lookup = ?", (privacy.lookup("email", "anna@example.com"),))
+        maksim = db.query_one("SELECT id, email FROM users WHERE email_lookup = ?", (privacy.lookup("email", "maksim@example.com"),))
         events = db.query("SELECT id FROM events ORDER BY starts_at ASC LIMIT 4")
         if anna and maksim and events:
             demo = [
@@ -227,7 +208,8 @@ def seed() -> None:
                                                seats, comment, status, admin_note, created_at, updated_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (event_id, user_id, name, email, phone, seats, comment, status, note,
+                    (event_id, user_id, privacy.encrypt(name), privacy.encrypt(email), privacy.encrypt(phone),
+                     seats, privacy.encrypt(comment), status, privacy.encrypt(note),
                      now - 3600 * len(demo), now - 1800),
                 )
             print(f"[+] Добавлено демо-заявок: {len(demo)}")
@@ -248,27 +230,30 @@ def seed() -> None:
             db.execute(
                 """
                 INSERT INTO security_events (ts, ip, kind, severity, path, method, user_agent, details)
-                VALUES (?, ?, ?, ?, ?, ?, 'demo-scanner/1.0', ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (ts, ip, kind, sev, path, method, details),
+                (ts, privacy.encrypt_ip(ip), kind, sev, privacy.encrypt(path), method,
+                 privacy.encrypt("demo-scanner/1.0"), privacy.encrypt(details)),
             )
         db.execute(
             """
             INSERT INTO bans (ip, score, reason, created_at, updated_at, banned_until)
-            VALUES ('203.0.113.66', 70, 'Ловушка: /wp-login.php', ?, ?, ?)
+            VALUES (?, 70, ?, ?, ?, ?)
             ON CONFLICT(ip) DO UPDATE SET score = excluded.score, reason = excluded.reason,
                 created_at = excluded.created_at, updated_at = excluded.updated_at, banned_until = excluded.banned_until
             """,
-            (now - 5400, now - 5400, now + 3600),
+            (privacy.encrypt_ip("203.0.113.66"), privacy.encrypt("Ловушка: /wp-login.php"),
+             now - 5400, now - 5400, now + 3600),
         )
         db.execute(
             """
             INSERT INTO bans (ip, score, reason, created_at, updated_at, banned_until)
-            VALUES ('198.51.100.24', 60, 'SQL-инъекция в поиске', ?, ?, ?)
+            VALUES (?, 60, ?, ?, ?, ?)
             ON CONFLICT(ip) DO UPDATE SET score = excluded.score, reason = excluded.reason,
                 created_at = excluded.created_at, updated_at = excluded.updated_at, banned_until = excluded.banned_until
             """,
-            (now - 1200, now - 1200, now + 900),
+            (privacy.encrypt_ip("198.51.100.24"), privacy.encrypt("SQL-инъекция в поиске"),
+             now - 1200, now - 1200, now + 900),
         )
         print("[+] Добавлены демо-события безопасности и баны")
 
@@ -290,16 +275,9 @@ def create_admin(email: str, password: str, name: str) -> None:
 
     password_hash = security.hash_password(password)
     with db.transaction():
-        existing = db.query_one("SELECT id FROM users WHERE email = ?", (email,))
+        existing = db.query_one("SELECT id FROM users WHERE email_lookup = ?", (privacy.lookup("email", email),))
         if existing is None:
-            db.execute(
-                """
-                INSERT INTO users (email, name, password_hash, role, is_active,
-                                   failed_logins, locked_until, created_at)
-                VALUES (?, ?, ?, 'admin', 1, 0, 0, ?)
-                """,
-                (email, name or "Администратор", password_hash, int(time.time())),
-            )
+            db.create_user(email, name or "Администратор", password_hash, int(time.time()), role="admin")
         else:
             db.execute(
                 "UPDATE users SET password_hash = ?, role = 'admin', is_active = 1, failed_logins = 0, locked_until = 0 WHERE id = ?",
@@ -316,8 +294,8 @@ def create_admin(email: str, password: str, name: str) -> None:
 
 def unban_all() -> None:
     db.execute(
-        "UPDATE bans SET score = 0, banned_until = 0, updated_at = ?, reason = 'Снято через CLI'",
-        (int(time.time()),),
+        "UPDATE bans SET score = 0, banned_until = 0, updated_at = ?, reason = ?",
+        (int(time.time()), privacy.encrypt("Снято через CLI")),
     )
     print("[+] Все блокировки сняты.")
 
@@ -345,7 +323,8 @@ def reset_demo_passwords() -> None:
     credentials = []
     with db.transaction():
         for email in config.DEMO_EMAILS:
-            user = db.query_one("SELECT id FROM users WHERE email = ? AND role = 'user' AND is_active = 1", (email,))
+            user = db.query_one("SELECT id FROM users WHERE email_lookup = ? AND role = 'user' AND is_active = 1",
+                                (privacy.lookup("email", email),))
             if user is None:
                 continue
             password = _generate_password()

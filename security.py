@@ -25,6 +25,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import config
 import db
+import privacy
 
 
 logger = logging.getLogger(__name__)
@@ -141,11 +142,7 @@ def register_visitor(username: str, name: str, password: str) -> bool:
     password_hash = hash_password(password)
     with db.transaction():
         # Служебное значение для старой схемы, где users.email обязателен.
-        user = db.query_one(
-            """INSERT INTO users (username, email, name, password_hash, created_at)
-               VALUES (?, ?, ?, ?, ?) ON CONFLICT(username) DO NOTHING RETURNING id""",
-            (username, f"username:{username}", name, password_hash, now_ts()),
-        )
+        user = db.create_user(f"username:{username}", name, password_hash, now_ts(), username=username)
         if user is None:
             return False
         rotate_session(user["id"])
@@ -194,9 +191,11 @@ def account_available(row, *, passkey_verified: bool = False) -> bool:
 def authenticate(login: str, password: str, channel: str) -> bool:
     ip = client_ip()
     if "@" in login:
-        user = db.query_one("SELECT id, password_hash FROM users WHERE email = ? AND username IS NULL", (login,))
+        user = db.query_one("SELECT id, password_hash FROM users WHERE email_lookup = ? AND username IS NULL",
+                            (privacy.lookup("email", login),))
     else:
-        user = db.query_one("SELECT id, password_hash FROM users WHERE username = ?", (login,))
+        user = db.query_one("SELECT id, password_hash FROM users WHERE username_lookup = ?",
+                            (privacy.lookup("username", login),))
     password_hash = user["password_hash"] if user else None
     password_ok = len(password) <= 128 and verify_password(password, password_hash)
     now = now_ts()
@@ -216,7 +215,7 @@ def authenticate(login: str, password: str, channel: str) -> bool:
                 success, reason = True, "ok"
         db.execute(
             "INSERT INTO login_attempts (ts, ip, email, success, reason) VALUES (?, ?, ?, ?, ?)",
-            (now, ip, login or "-", int(success), reason),
+            (now, privacy.encrypt(ip), privacy.encrypt(login or "-"), int(success), privacy.encrypt(reason)),
         )
     if success:
         with _rate_lock:
@@ -328,8 +327,8 @@ def create_session(user_id: int | None) -> tuple[str, dict]:
             sha256_hex(token),
             user_id,
             csrf,
-            client_ip(),
-            request.headers.get("User-Agent", "")[:300],
+            privacy.encrypt(client_ip()),
+            privacy.encrypt(request.headers.get("User-Agent", "")[:300]),
             now,
             now,
             now + config.SESSION_IDLE_TTL,
@@ -430,7 +429,7 @@ def record_event(
         if throttle:
             recent = db.query_one(
                 "SELECT id FROM security_events WHERE ip = ? AND kind = ? AND ts > ?",
-                (ip, kind, now_ts() - 60),
+                (privacy.encrypt_ip(ip), kind, now_ts() - 60),
             )
             if recent is not None:
                 return
@@ -441,13 +440,13 @@ def record_event(
             """,
             (
                 now_ts(),
-                ip,
+                privacy.encrypt_ip(ip),
                 kind[:60],
                 severity[:20],
-                (path if path is not None else request.path)[:300],
+                privacy.encrypt((path if path is not None else request.path)[:300]),
                 (method if method is not None else request.method)[:10],
-                request.headers.get("User-Agent", "")[:300],
-                details[:1000],
+                privacy.encrypt(request.headers.get("User-Agent", "")[:300]),
+                privacy.encrypt(details[:1000]),
             ),
         )
     except db.ERRORS as error:
@@ -474,7 +473,7 @@ def add_score(ip: str, points: int, reason: str, kind: str = "bot_score") -> Non
     now = now_ts()
     try:
         with db.transaction():
-            row = db.query_one("SELECT * FROM bans WHERE ip = ?", (ip,))
+            row = db.query_one("SELECT * FROM bans WHERE ip = ?", (privacy.encrypt_ip(ip),))
             score = points
             created = now
             previous_ban = 0
@@ -499,7 +498,7 @@ def add_score(ip: str, points: int, reason: str, kind: str = "bot_score") -> Non
                     updated_at = excluded.updated_at,
                     banned_until = excluded.banned_until
                 """,
-                (ip, score, reason[:300], created, now, banned_until),
+                (privacy.encrypt_ip(ip), score, privacy.encrypt(reason[:300]), created, now, banned_until),
             )
         record_event(
             kind,
@@ -532,7 +531,7 @@ def active_ban(ip: str):
         return None
     row = db.query_one(
         "SELECT ip, score, reason, banned_until FROM bans WHERE ip = ? AND banned_until > ?",
-        (ip, now_ts()),
+        (privacy.encrypt_ip(ip), now_ts()),
     )
     if row is None:
         return None
@@ -543,8 +542,8 @@ def active_ban(ip: str):
 
 def unban(ip: str, actor: dict | None) -> None:
     db.execute(
-        "UPDATE bans SET score = 0, banned_until = 0, updated_at = ?, reason = 'Снят администратором' WHERE ip = ?",
-        (now_ts(), ip),
+        "UPDATE bans SET score = 0, banned_until = 0, updated_at = ?, reason = ? WHERE ip = ?",
+        (now_ts(), privacy.encrypt("Снят администратором"), privacy.encrypt_ip(ip)),
     )
     audit(actor, "unban", ip, "IP разблокирован вручную")
 
@@ -559,10 +558,10 @@ def audit(actor: dict | None, action: str, target: str = "", details: str = "") 
             (
                 now_ts(),
                 actor["id"] if actor else None,
-                (actor.get("username") or actor.get("email") or "") if actor else "",
+                privacy.encrypt((actor.get("username") or actor.get("email") or "") if actor else ""),
                 action[:80],
-                target[:200],
-                details[:1000],
+                privacy.encrypt(target[:200]),
+                privacy.encrypt(details[:1000]),
             ),
         )
     except db.ERRORS as error:

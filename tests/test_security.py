@@ -15,6 +15,8 @@ import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
 from unittest.mock import patch
 from flask import g
 import cbor2
@@ -26,12 +28,14 @@ from webauthn.helpers import bytes_to_base64url
 os.environ["TESTING"] = "1"
 os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="vector-test-")
 os.environ["SECRET_KEY"] = secrets.token_hex(48)
+os.environ["DATA_ENCRYPTION_KEY"] = secrets.token_hex(32)
 os.environ["FORM_MIN_SECONDS"] = "0"
 os.environ["BAN_ENFORCE_LOOPBACK"] = "1"
 os.environ["POW_DIFFICULTY"] = "2"
 
 import config  # noqa: E402
 import db  # noqa: E402
+import privacy  # noqa: E402
 import security  # noqa: E402
 import services  # noqa: E402
 from app import app, create_app  # noqa: E402
@@ -46,15 +50,7 @@ INVALID_PASSWORD = secrets.token_urlsafe(24)
 
 
 def make_user(email: str, password: str, name: str, role: str = "user") -> int:
-    row = db.query_one(
-        """
-        INSERT INTO users (email, name, password_hash, role, is_active,
-                           failed_logins, locked_until, created_at)
-        VALUES (?, ?, ?, ?, 1, 0, 0, ?)
-        RETURNING id
-        """,
-        (email, name, security.hash_password(password), role, int(time.time())),
-    )
+    row = db.create_user(email, name, security.hash_password(password), int(time.time()), role=role)
     return int(row["id"])
 
 
@@ -102,10 +98,11 @@ class SecurityTestCase(unittest.TestCase):
                 """
                 INSERT INTO registrations (event_id, user_id, visitor_name, email, phone,
                                            seats, comment, status, admin_note, created_at, updated_at)
-                VALUES (?, ?, 'Другой посетитель', 'other@test.local', '+7 900 000-00-01',
+                VALUES (?, ?, ?, ?, ?,
                         1, '', 'new', '', ?, ?)
                 """,
-                (cls.event_id, cls.other_id, now, now),
+                (cls.event_id, cls.other_id, privacy.encrypt("Другой посетитель"),
+                 privacy.encrypt("other@test.local"), privacy.encrypt("+7 900 000-00-01"), now, now),
             )
 
     def setUp(self) -> None:
@@ -118,8 +115,8 @@ class SecurityTestCase(unittest.TestCase):
     def tearDown(self) -> None:
         with app.app_context():
             db.execute(
-                "UPDATE users SET failed_logins = 0, locked_until = 0 WHERE email = ?",
-                (USER_EMAIL,),
+                "UPDATE users SET failed_logins = 0, locked_until = 0 WHERE email_lookup = ?",
+                (privacy.lookup("email", USER_EMAIL),),
             )
 
     # --- helpers ---------------------------------------------------------
@@ -446,9 +443,10 @@ class SecurityTestCase(unittest.TestCase):
             self.assertEqual(self.client.get("/server-backup.zip").status_code, 404)
             self.assertEqual(self.client.get("/events").status_code, 200)
         with app.app_context():
-            path = db.query_one("SELECT path FROM security_events WHERE path = '/server-backup.zip'")
-            self.assertIsNotNone(path)
-            self.assertIsNone(db.query_one("SELECT ip FROM bans WHERE ip = ?", (self.client.environ_base["REMOTE_ADDR"],)))
+            ip = privacy.encrypt_ip(self.client.environ_base["REMOTE_ADDR"])
+            path = db.query_one("SELECT path FROM security_events WHERE kind = 'trap_path' AND ip = ?", (ip,))
+            self.assertEqual(path["path"], "/server-backup.zip")
+            self.assertIsNone(db.query_one("SELECT ip FROM bans WHERE ip = ?", (ip,)))
 
     def test_public_login_accepts_valid_credentials_with_autofilled_honeypot(self) -> None:
         with patch.object(config, "PUBLIC_DEPLOYMENT", True):
@@ -482,6 +480,98 @@ class SecurityTestCase(unittest.TestCase):
             for command in (seed, reset_demo_passwords):
                 with self.subTest(command=command.__name__), self.assertRaisesRegex(SystemExit, "терминале"):
                     command()
+
+    def test_existing_personal_data_is_migrated_without_losing_sessions_or_bookings(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "legacy.db"
+            email = "Legacy.User@example.test"
+            username = "legacy-account"
+            name = "Legacy confidential name"
+            phone = "+15550123456"
+            comment = "Legacy confidential comment"
+            token = secrets.token_urlsafe(32)
+            password_hash = security.hash_password(USER_PASSWORD)
+            now = int(time.time())
+            with closing(sqlite3.connect(path)) as old:
+                old.executescript(db.SCHEMA)
+                old.execute("ALTER TABLE users ADD COLUMN username TEXT")
+                old.execute(
+                    "INSERT INTO users (id, email, name, password_hash, created_at) VALUES (10, ?, ?, ?, ?)",
+                    (email, name, password_hash, now),
+                )
+                old.execute(
+                    "INSERT INTO users (id, email, username, name, password_hash, created_at) VALUES (11, ?, ?, ?, ?, ?)",
+                    ("username:" + username, username, name, password_hash, now),
+                )
+                old.execute(
+                    "INSERT INTO events (id, slug, title, category, summary, description, starts_at, venue, created_at) "
+                    "VALUES (20, 'legacy-event', 'Event', 'Category', 'Summary', 'Description', ?, 'Venue', ?)",
+                    (now + 3600, now),
+                )
+                old.execute(
+                    "INSERT INTO registrations (id, event_id, user_id, visitor_name, email, phone, comment, admin_note, created_at, updated_at) "
+                    "VALUES (30, 20, 10, ?, ?, ?, ?, ?, ?, ?)",
+                    (name, email, phone, comment, comment, now, now),
+                )
+                old.execute(
+                    "INSERT INTO sessions (token_hash, user_id, csrf_token, ip, user_agent, created_at, last_seen, expires_at) "
+                    "VALUES (?, 10, ?, '192.0.2.90', 'Legacy Browser', ?, ?, ?)",
+                    (security.sha256_hex(token), secrets.token_urlsafe(32), now, now, now + 3600),
+                )
+                old.execute(
+                    "INSERT INTO login_attempts (ts, ip, email, success, reason) VALUES (?, '192.0.2.90', ?, 1, 'ok')",
+                    (now, email),
+                )
+                old.execute(
+                    "INSERT INTO security_events (ts, ip, kind, path, details) VALUES (?, '192.0.2.90', 'test', '/legacy', ?)",
+                    (now, email),
+                )
+                old.execute(
+                    "INSERT INTO bans (ip, score, reason, created_at, updated_at) VALUES ('192.0.2.90', 50, ?, ?, ?)",
+                    (comment, now, now),
+                )
+                old.execute(
+                    "INSERT INTO audit_log (ts, actor_id, actor_email, action, target, details) VALUES (?, 10, ?, 'test', ?, ?)",
+                    (now, email, phone, comment),
+                )
+                old.commit()
+
+            with patch.object(config, "DATABASE_PATH", str(path)):
+                db.init_db()
+                with closing(sqlite3.connect(path)) as raw:
+                    old_ciphertext = raw.execute("SELECT email FROM users WHERE id = 10").fetchone()[0]
+                    self.assertNotEqual(old_ciphertext, email)
+                    for table, fields in privacy.FIELDS.items():
+                        for row in raw.execute(f"SELECT {', '.join(fields)} FROM {table}"):
+                            for field in row:
+                                self.assertTrue(not field or field.startswith(("enc:v1:", "ip:v1:")), table)
+                db.init_db()
+                with closing(sqlite3.connect(path)) as raw:
+                    self.assertEqual(raw.execute("SELECT email FROM users WHERE id = 10").fetchone()[0], old_ciphertext)
+                backup, = (path.parent / "backups").glob("*.db")
+                with closing(sqlite3.connect(backup)) as original:
+                    self.assertEqual(original.execute("SELECT email FROM users WHERE id = 10").fetchone()[0], email)
+                self.assertNotIn(comment.encode(), path.read_bytes())
+
+                client = app.test_client()
+                client.set_cookie(config.SESSION_COOKIE, token)
+                client.environ_base["REMOTE_ADDR"] = "192.0.2.91"
+                self.assertEqual(client.get("/api/session").get_json()["user"]["email"], email)
+                registration = client.get("/api/registrations").get_json()["items"][0]
+                self.assertEqual((registration["id"], registration["phone"], registration["comment"], registration["admin_note"]),
+                                 (30, phone, comment, comment))
+                self.assertEqual(self.login(email=email.lower(), client=client).status_code, 302)
+                self.assertEqual(self.login(email=username, client=client).status_code, 302)
+                with app.app_context():
+                    self.assertEqual(db.query_one("SELECT password_hash FROM users WHERE id = 10")["password_hash"], password_hash)
+                    self.assertEqual(db.query_one("SELECT reason FROM bans WHERE ip = ?", (privacy.encrypt_ip("192.0.2.90"),))["reason"], comment)
+
+                with patch.object(config, "DATA_ENCRYPTION_KEY", secrets.token_hex(32)):
+                    with self.assertRaisesRegex(RuntimeError, "Неверный ключ"):
+                        db.init_db()
+                db.init_db()
+                with closing(sqlite3.connect(path)) as raw:
+                    self.assertEqual(raw.execute("SELECT email FROM users WHERE id = 10").fetchone()[0], old_ciphertext)
 
     def test_demo_password_reset_revokes_sessions_and_keeps_other_accounts(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -527,7 +617,7 @@ class SecurityTestCase(unittest.TestCase):
                 "SELECT * FROM security_events WHERE kind = 'honeypot_login' ORDER BY id DESC"
             )
             self.assertIsNotNone(event)
-            ban = db.query_one("SELECT * FROM bans WHERE ip = ?", ("198.51.100.61",))
+            ban = db.query_one("SELECT * FROM bans WHERE ip = ?", (privacy.encrypt_ip("198.51.100.61"),))
             self.assertIsNotNone(ban)
             self.assertGreaterEqual(ban["score"], 50)
 
@@ -537,7 +627,7 @@ class SecurityTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(self.client.get("/events").status_code, 403)
         with app.app_context():
-            ban = db.query_one("SELECT * FROM bans WHERE ip = ?", ("198.51.100.62",))
+            ban = db.query_one("SELECT * FROM bans WHERE ip = ?", (privacy.encrypt_ip("198.51.100.62"),))
             self.assertIsNotNone(ban)
             self.assertGreater(ban["banned_until"], int(time.time()))
 
@@ -549,7 +639,7 @@ class SecurityTestCase(unittest.TestCase):
         with app.app_context():
             event = db.query_one(
                 "SELECT 1 FROM security_events WHERE kind = 'sql_injection_probe' AND ip = ?",
-                ("198.51.100.63",),
+                (privacy.encrypt_ip("198.51.100.63"),),
             )
             self.assertIsNone(event)
 
@@ -665,8 +755,8 @@ class SecurityTestCase(unittest.TestCase):
             registration_ids = [
                 db.execute(
                     "INSERT INTO registrations (event_id, user_id, visitor_name, email, "
-                    "status, created_at, updated_at) VALUES (?, ?, 'Посетитель', ?, 'rejected', 0, 0)",
-                    (event_id, user_id, email),
+                    "status, created_at, updated_at) VALUES (?, ?, ?, ?, 'rejected', 0, 0)",
+                    (event_id, user_id, privacy.encrypt("Посетитель"), privacy.encrypt(email)),
                 ).lastrowid
                 for user_id, email in [(self.user_id, USER_EMAIL), (self.other_id, "other@test.local")]
             ]
@@ -815,8 +905,8 @@ class SecurityTestCase(unittest.TestCase):
             for status in ("new", "confirmed"):
                 db.execute(
                     "INSERT INTO registrations (event_id, visitor_name, email, status, created_at, updated_at) "
-                    "VALUES (?, 'Посетитель', 'expiry@test.local', ?, 1, 1)",
-                    (event_id, status),
+                    "VALUES (?, ?, ?, ?, 1, 1)",
+                    (event_id, privacy.encrypt("Посетитель"), privacy.encrypt("expiry@test.local"), status),
                 )
             with patch.object(config, "PENDING_RESERVATION_TTL", 3600):
                 services.expire_reservations()
@@ -843,7 +933,7 @@ class SecurityTestCase(unittest.TestCase):
 
     def test_passwords_are_hashed(self) -> None:
         with app.app_context():
-            row = db.query_one("SELECT password_hash FROM users WHERE email = ?", (USER_EMAIL,))
+            row = db.query_one("SELECT password_hash FROM users WHERE email_lookup = ?", (privacy.lookup("email", USER_EMAIL),))
         self.assertTrue(row["password_hash"].startswith("scrypt:"))
         self.assertNotIn(USER_PASSWORD, row["password_hash"])
 
